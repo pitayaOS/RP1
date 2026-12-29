@@ -10,8 +10,11 @@
 
 #import <XCTest/XCTest.h>
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <map>
+#include <random>
+#include <thread>
 #include <vector>
 #include "../../RP1Fan/Fan.hpp"
 #include "../../RP1Fan/FanCurve.hpp"
@@ -550,6 +553,257 @@ using Curve = FanControl::Curve;
         XCTAssertEqual(board.update(fan).speed, 255u);
         XCTAssertEqual(board.duty(), 1000);
     }
+}
+
+// MARK: - Quiet
+
+- (void)testQuietIsTheLowestCurveWhateverElseIsAskedFor
+{
+    const Curve curves[] = { { 0, {} }, { 1, { { 0, 200 } } }, { 1, { { 0, 64 } } }, { 2, { { 0, 80 }, { 40'000, 120 } } } };
+    for (const Curve &curve : curves) {
+        FanControl loud, quiet, lowest;
+        const Curve least = { 1, { { 0, 64 } } };
+        XCTAssertTrue(lowest.setCurve(&least));
+        if (curve.count > 0) {
+            XCTAssertTrue(loud.setCurve(&curve) && quiet.setCurve(&curve));
+        }
+        std::mt19937 random(5);
+        Temperature t = 45'000;
+        for (int i = 0; i < 20'000; i++) {
+            t = std::clamp<Temperature>(t + static_cast<int>(random() % 6'001) - 3'000, 0, 90'000);
+            const bool wish = random() % 8 != 0;
+            const uint32_t without = loud.update(t, kRunning), with = quiet.update(t, kRunning, wish), least = lowest.update(t, kRunning);
+            XCTAssertEqual(with, wish ? least : without, @"at %d", t);
+            XCTAssertLessThanOrEqual(with, without);
+            XCTAssertEqual(quiet.isQuiet(), wish);
+        }
+        XCTAssertEqual(at(quiet, 45'000), at(loud, 45'000));
+        XCTAssertEqual(quiet.hasCurve(), curve.count > 0, @"a wish takes no app's curve away");
+    }
+    FanControl control;
+    XCTAssertEqual(control.update(76'000, kRunning, true), 255u, @"full speed from 75 degrees");
+}
+
+- (void)testAWishEndsByItselfOrWhenItIsTakenBack
+{
+    QuietWish wish;
+    XCTAssertFalse(wish.update());
+    const auto lasts = [&] { unsigned n = 0; while (n < 1'000 && wish.update()) { n++; } return n; };
+    wish.ask(true);
+    XCTAssertEqual(lasts(), 60u, @"two minutes of updates");
+    XCTAssertFalse(wish.update());
+    wish.ask(true);
+    for (int i = 0; i < 59; i++) {
+        XCTAssertTrue(wish.update());
+    }
+    wish.ask(true);
+    XCTAssertEqual(lasts(), 60u, @"from the last one on");
+    wish.ask(true);
+    XCTAssertTrue(wish.update());
+    wish.ask(false);
+    XCTAssertFalse(wish.update());
+    XCTAssertFalse(wish.update());
+    wish.ask(true), wish.ask(false);
+    XCTAssertFalse(wish.update());
+    wish.ask(false), wish.ask(true);
+    XCTAssertEqual(lasts(), 60u, @"the last one counts");
+}
+
+- (void)testAFaultIsLouderThanAWish
+{
+    const struct { Temperature t; uint32_t rpm; } faults[] = { { kNoTemperature, kRunning }, { 126'000, kRunning }, { 40'000, 0 }, { 40'000, 30'000 } };
+    for (const auto &fault : faults) {
+        FanControl control;
+        XCTAssertEqual(control.update(40'000, kRunning, true), 64u);
+        XCTAssertEqual(control.update(fault.t, fault.rpm, true), 255u);
+        XCTAssertTrue(control.isQuiet(), @"64 is our own speed at 40 degrees, so the fan did not stand still for the wish");
+        for (unsigned i = 0; i < FanControl::kRecovery; i++) {
+            XCTAssertEqual(control.update(40'000, kRunning, true), 255u);
+        }
+        XCTAssertEqual(control.update(52'000, kRunning, true), 77u);
+    }
+}
+
+- (void)testAFanThatStandsStillForAWishEndsAllWishes
+{
+    const Curve app = { 1, { { 0, 200 } } }, same = { 1, { { 0, 64 } } };
+    const auto recover = [&](FanControl &control, Temperature t) {
+        for (unsigned i = 0; i < FanControl::kRecovery; i++) {
+            XCTAssertEqual(control.update(t, kRunning, true), 255u);
+        }
+    };
+    FanControl control;
+    control.setCurve(&app);
+    XCTAssertEqual(control.update(52'000, kRunning, true), 77u);
+    XCTAssertFalse(control.quietEnded());
+    XCTAssertEqual(control.update(52'000, 0, true), 255u);
+    XCTAssertTrue(control.quietEnded() && !control.isQuiet());
+    XCTAssertTrue(control.hasCurve() && !control.stalled(), @"the app's curve had no part in it");
+    recover(control, 52'000);
+    XCTAssertEqual(control.update(52'000, kRunning, true), 200u);
+    control.setCurve(nullptr);
+    XCTAssertEqual(control.update(52'000, kRunning, true), 102u);
+    XCTAssertFalse(control.isQuiet());
+    control.update(kNoTemperature, kRunning, true);
+    recover(control, 52'000);
+    XCTAssertEqual(control.update(52'000, kRunning, true), 102u, @"another fault does not bring them back");
+
+    // The app's curve asks for the same speed: then it is that one's doing, as without a wish
+    FanControl other;
+    other.setCurve(&same);
+    XCTAssertEqual(other.update(52'000, kRunning, true), 77u);
+    other.update(52'000, 0, true);
+    XCTAssertTrue(other.stalled() && !other.hasCurve() && !other.quietEnded());
+    recover(other, 52'000);
+    XCTAssertEqual(other.update(52'000, kRunning, true), 77u, @"now it is the wish");
+    other.update(52'000, 0, true);
+    XCTAssertTrue(other.quietEnded());
+
+    // At the full speed after a fault it is nobody's
+    FanControl third;
+    third.update(52'000, kRunning, true);
+    third.update(kNoTemperature, kRunning, true);
+    third.update(52'000, 0, true);
+    XCTAssertFalse(third.quietEnded());
+    recover(third, 52'000);
+    XCTAssertEqual(third.update(52'000, kRunning, true), 77u);
+    XCTAssertEqual(third.update(52'000, kRunning, false), 102u);
+}
+
+- (void)testAFanThatComesToAStandstillSomeSecondsAfterAWish
+{
+    // It has turned on for a while: until the fifth update after the last slower speed it is the wish's doing, and never the app's
+    const Curve app = { 1, { { 0, 200 } } };
+    for (const bool hasApp : { false, true }) {
+        for (unsigned later = 0; later < 10; later++) {
+            FanControl control;
+            control.setCurve(hasApp ? &app : nullptr);
+            XCTAssertEqual(control.update(52'000, kRunning, true), 77u);
+            for (unsigned i = 0; i < later; i++) {
+                XCTAssertEqual(control.update(52'000, kRunning, false), hasApp ? 200u : 102u);
+            }
+            XCTAssertEqual(control.update(52'000, 0, false), 255u);
+            XCTAssertEqual(control.quietEnded(), later < 5, @"%u", later);
+            XCTAssertEqual(control.stalled(), hasApp && later >= 5, @"%u", later);
+            XCTAssertEqual(control.hasCurve(), hasApp && later < 5);
+        }
+    }
+    // Short wishes again and again end with the first standstill
+    FanControl control;
+    QuietWish wish;
+    unsigned stills = 0, coasting = 0;
+    for (unsigned i = 0; i < 1'800; i++) {
+        if (i % 30 == 5) {
+            wish.ask(true);
+        } else if (i % 30 == 6) {
+            wish.ask(false);
+        }
+        const uint32_t rpm = coasting == 1 ? 0 : kRunning;
+        coasting -= coasting > 0;
+        stills += rpm == 0;
+        if (control.update(52'000, rpm, wish.update()) == 77) {
+            coasting = 3;
+        }
+    }
+    XCTAssertEqual(stills, 1u);
+}
+
+- (void)testAStandstillAtAnotherSpeedThanWasAskedForIsNobodys
+{
+    const Curve app = { 1, { { 0, 200 } } };
+    FanControl quiet, curve;
+    quiet.update(52'000, kRunning, true);
+    XCTAssertEqual(quiet.update(52'000, 0, true, false), 255u);
+    XCTAssertFalse(quiet.quietEnded());
+    curve.setCurve(&app);
+    curve.update(52'000, kRunning);
+    XCTAssertEqual(curve.update(52'000, 0, false, false), 255u);
+    XCTAssertTrue(curve.hasCurve() && !curve.stalled());
+
+    // In the registers: something had switched the fan off, or it was held at full speed
+    Board board;
+    board.setTemperature(52'000);
+    auto fan = board.fan();
+    fan.start();
+    board.update(fan);
+    fan.askQuiet(true);
+    XCTAssertEqual(board.update(fan).speed, 77u);
+    board.values[Board::pin][4] = 0x9f;
+    board.setRotation(0);
+    auto state = board.update(fan);
+    XCTAssertTrue(state.restarted && state.speed == 255 && !state.quietEnded && state.quiet);
+    board.setRotation(kRunning);
+    for (unsigned i = 0; i < FanControl::kRecovery; i++) {
+        XCTAssertEqual(board.update(fan).speed, 255u);
+    }
+    XCTAssertEqual(board.update(fan).speed, 77u);
+    fan.holdFullSpeed();
+    board.setRotation(0);
+    state = board.update(fan);
+    XCTAssertFalse(state.quietEnded);
+    // And when it has obeyed, it is the wish's
+    Board other;
+    other.setTemperature(52'000);
+    auto obeys = other.fan();
+    obeys.start();
+    other.update(obeys);
+    obeys.askQuiet(true);
+    other.update(obeys);
+    other.setRotation(0);
+    XCTAssertTrue(other.update(obeys).quietEnded);
+}
+
+- (void)testAWishReachesTheRegistersAndNotPastAHalt
+{
+    Board board;
+    board.setTemperature(52'000);
+    auto fan = board.fan();
+    fan.start();
+    XCTAssertEqual(board.update(fan).speed, 102u);
+    fan.askQuiet(true);
+    XCTAssertEqual(board.duty(), 400, @"it waits for the update");
+    auto state = board.update(fan);
+    XCTAssertTrue(state.quiet && !state.quietEnded && state.speed == 77);
+    XCTAssertEqual(board.values[Board::pwm][0x50], 604u);
+    for (int i = 0; i < 59; i++) {
+        XCTAssertEqual(board.update(fan).speed, 77u);
+    }
+    state = board.update(fan);
+    XCTAssertTrue(!state.quiet && state.speed == 102);
+    fan.askQuiet(true);
+    XCTAssertEqual(board.update(fan).speed, 77u);
+    fan.askQuiet(false);
+    XCTAssertEqual(board.update(fan).speed, 102u);
+    fan.holdFullSpeed();
+    fan.askQuiet(true);
+    for (int i = 0; i < 20; i++) {
+        XCTAssertEqual(board.update(fan).speed, 255u);
+        XCTAssertEqual(board.duty(), 1000);
+    }
+}
+
+- (void)testWishesFromManyThreads
+{
+    QuietWish wish;
+    std::atomic<bool> ends { false };
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 4; i++) {
+        threads.emplace_back([&, i] {
+            for (int n = 0; n < 200'000; n++) {
+                wish.ask((n + i) % 2 == 0);
+            }
+        });
+    }
+    std::thread updates([&] { while (!ends) { wish.update(); } });
+    for (auto &thread : threads) {
+        thread.join();
+    }
+    wish.ask(false);
+    ends = true;
+    updates.join();
+    XCTAssertFalse(wish.update());
+    wish.ask(true);
+    XCTAssertTrue(wish.update());
 }
 
 // MARK: - Whose curve

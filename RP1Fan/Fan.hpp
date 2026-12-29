@@ -77,6 +77,9 @@ public:
     /// Full speed for good: no curve counts any more.
     bool isHeld() const { return _held; }
 
+    /// A wish for quiet, or its end. From any thread; it takes no lock. The next update() looks at it.
+    void askQuiet(bool quiet) { _wish.ask(quiet); }
+
     /// Only from where update() is called too. See FanControl.
     bool setCurve(const FanControl::Curve *curve) { return _control.setCurve(curve); }
 
@@ -87,6 +90,7 @@ public:
         FanControl::Fault fault;
         FanControl::Presence presence;
         bool hasCurve, stalled;         ///< An app's curve is in force; or it is gone, as the fan stood still with it
+        bool quiet, quietEnded;         ///< A wish for quiet is granted; or there is none any more, as the fan stood still with it
         bool follows, restarted;        ///< The settings are right; they were not before this look, and the fan was started again
         bool tooFast;                   ///< It turns as at full speed, though it has been told to be slow for kLooks looks: whatever the settings say, it does not follow
     };
@@ -102,13 +106,15 @@ public:
         state.restarted = !_hardware.inOrder();
         _follows = !state.restarted || _hardware.start();
         state.follows = _follows;
-        state.speed = _control.update(state.temperature, state.rpm);
+        state.speed = _control.update(state.temperature, state.rpm, _wish.update(), state.before != FanControl::kFull && !state.restarted);
         state.fault = _control.fault();
         state.presence = _control.presence();
         _fast = state.before <= kSlow && state.rpm >= kFast && state.fault == FanControl::Fault::none ? _fast + (_fast < kLooks) : 0;
         state.tooFast = _fast == kLooks;
         state.hasCurve = _control.hasCurve();
         state.stalled = _control.stalled();
+        state.quiet = _control.isQuiet();
+        state.quietEnded = _control.quietEnded();
         if (!_follows) {
             state.speed = FanControl::kFull;
         }
@@ -135,6 +141,7 @@ private:
     const RP1Chip::FanRegisters<Registers> _registers;
     RP1Chip::FanHardware<Registers> _hardware;
     FanControl _control;
+    QuietWish _wish;
     uint32_t _speed = FanControl::kFull;    // as start() leaves it
     bool _follows = false;
     unsigned _fast = 0;                     // looks one after the other

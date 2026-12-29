@@ -13,6 +13,8 @@
 //  An app may have a curve of its own instead of the driver's. It may be a slower one: many who want a curve want less noise. But below it
 //  is a third curve, the lowest: the higher of the two speeds counts, whatever the app's says. All three go on by themselves.
 //
+//  While somebody listens with a microphone, another driver may wish for quiet. Then the lowest curve counts alone, for about two minutes if there is no other wish.
+//
 
 #ifndef FanControl_hpp
 #define FanControl_hpp
@@ -22,6 +24,35 @@
 /// Thousandths of a degree Celsius.
 using Temperature = int32_t;
 constexpr Temperature kNoTemperature = INT32_MIN;
+
+/// A wish for quiet, from whoever knows that a microphone is listening. It ends by itself, should nobody take it back.
+class QuietWish
+{
+public:
+    static constexpr unsigned kUpdates = 60;            ///< So long it holds: about two minutes
+
+    /// From any thread. It takes no lock and does not wait. The last one counts.
+    void ask(bool quiet) { __atomic_store_n(&_asked, quiet ? kQuiet : kNoLonger, __ATOMIC_RELAXED); }
+
+    /// Once with each update of the fan: whether one holds now.
+    bool update()
+    {
+        const uint32_t asked = __atomic_exchange_n(&_asked, kNothing, __ATOMIC_RELAXED);
+        if (asked != kNothing) {
+            _left = asked == kQuiet ? kUpdates : 0;
+        }
+        if (_left == 0) {
+            return false;
+        }
+        _left--;
+        return true;
+    }
+
+private:
+    enum : uint32_t { kNothing, kQuiet, kNoLonger };
+    uint32_t _asked = kNothing;
+    unsigned _left = 0;
+};
 
 class FanControl
 {
@@ -49,6 +80,8 @@ public:
     static constexpr uint32_t kFastest = 20'000;
     /// So many good updates in a row end the full speed after a fault. A fan that only starts at full speed would stall again at once.
     static constexpr unsigned kRecovery = 15;
+    /// A fan that is too slow to go on needs some seconds to stand still. So many updates after a wish for quiet has made it slower, a standstill is still the wish's doing.
+    static constexpr unsigned kCoasting = 5;
 
     /// An app's curve: speeds from 64 to kFull that never fall, the first step from 0.
     static constexpr unsigned kMostSteps = 8;
@@ -106,8 +139,14 @@ public:
     enum class Presence : uint8_t { unknown, no, yes };
     Presence presence() const { return _presence; }
 
-    /// The speed from now on.
-    uint32_t update(Temperature temperature, uint32_t rpm)
+    /// Whether a wish for quiet was granted at the last update. With a fault the fan is at full speed all the same.
+    bool isQuiet() const { return _quiet; }
+    /// The fan stood still at a speed that only quiet brought about, so there is none any more, for as long as this object lives.
+    bool quietEnded() const { return _quietEnded; }
+
+    /// The speed from now on. `obeyed`: until now the fan has had the speed that the last update asked for. If it was at full speed instead, or its settings were wrong,
+    /// it says nothing about that speed when it stands still.
+    uint32_t update(Temperature temperature, uint32_t rpm, bool quiet = false, bool obeyed = true)
     {
         if (rpm > 0 && rpm <= kFastest) {
             _presence = Presence::yes;
@@ -116,23 +155,32 @@ public:
         }
         _fault = judge(temperature, rpm);
         if (_fault != Fault::none) {
-            if (_fault == Fault::noRotation && _appAsked) {
-                _app.count = 0;                         // or it would stall again after each recovery
-                _stalled = true;
+            if (_fault == Fault::noRotation && obeyed) {
+                if (_quietLately > 0) {
+                    _quietEnded = true;                 // and not the app's curve, which had no part in it
+                } else if (_appAsked) {
+                    _app.count = 0;                     // or it would stall again after each recovery
+                    _stalled = true;
+                }
             }
+            _quiet = quiet && !_quietEnded;
             _appAsked = false;
+            _quietLately = 0;
             _recovery = kRecovery;
             return kFull;
         }
         const uint32_t own = follow(kSteps, kStepCount, _step, temperature);
         const uint32_t lowest = follow(kLowest, kLowestCount, _lowestStep, temperature);
         const uint32_t app = hasCurve() ? follow(_app.steps, _app.count, _appStep, temperature) : 0;
+        _quiet = quiet && !_quietEnded;
         if (_recovery > 0) {
             _recovery--;
             return kFull;
         }
-        const uint32_t speed = !hasCurve() ? own : app > lowest ? app : lowest;
-        _appAsked = speed != own;
+        const uint32_t loud = !hasCurve() ? own : app > lowest ? app : lowest;
+        const uint32_t speed = _quiet ? lowest : loud;
+        _appAsked = loud != own;                        // while the wish is to blame, below, this does not count
+        _quietLately = speed != loud ? kCoasting : _quietLately > 0 ? _quietLately - 1 : 0;
         return speed;
     }
 
@@ -189,8 +237,10 @@ private:
     unsigned _recovery = 0;
     Curve _app = {};
     unsigned _appStep = 0;
-    bool _appAsked = false;                             // the speed until now is not the one that our own curve asks for
+    bool _appAsked = false;                             // without a wish the speed until now would be the app's and not our own
     bool _stalled = false;
+    bool _quiet = false, _quietEnded = false;
+    unsigned _quietLately = 0;                          // for so many updates more a standstill is the wish's doing
     Fault _fault = Fault::none;
     Presence _presence = Presence::unknown;
 };

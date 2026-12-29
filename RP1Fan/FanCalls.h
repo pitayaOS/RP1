@@ -9,7 +9,8 @@
 //  Open to root and to the user at the screen; anybody else gets kIOReturnNotPrivileged. At most 8 connections, 2 of one process: then kIOReturnNoResources.
 //
 //  A fan curve of the user's own. The driver's own rules stay above it: a fault, a halt, a panic and the driver's end mean full speed, and the fan is never slower
-//  than the curve `lowest` asks for, whatever an app sets. A curve belongs to the connection that set it and ends with it, also when the app is killed.
+//  than the curve `lowest` asks for, whatever an app sets. While the driver's property FanQuiet is true, somebody listens with a microphone, and `lowest` counts in
+//  place of `own` and of any curve that is set; that one stays set and comes back by itself. A curve belongs to the connection that set it and ends with it, also when the app is killed.
 //
 
 #ifndef FanCalls_h

@@ -22,6 +22,7 @@ static constexpr uint64_t kSensorAddress = 0x10'7d54'2000, kSensorSize = 0x1000;
 
 // The kernel calls a service that has one of these properties, a priority, when it registers: see callPlatformFunction() below.
 static constexpr char kHaltRestart[] = "IOPlatformHaltRestartAction", kPanic[] = "IOPlatformPanicAction";
+static constexpr char kQuiet[] = "fan-quiet";           // our own, see RP1Fan.hpp
 
 static void delay(uint32_t microseconds) { IODelay(microseconds); }
 
@@ -90,6 +91,7 @@ bool RP1Fan::start(IOService *provider)
     setProperty(kHaltRestart, 0ull, 32);
     setProperty(kPanic, 0ull, 32);
     setProperty("FanCurve", "own");
+    setProperty("FanQuiet", false);
     setProperty("PitayaSensors", true);
     setProperty(kIOUserClientClassKey, "RP1FanUserClient");
     _ready = true;
@@ -112,6 +114,8 @@ void RP1Fan::stop(IOService *provider)
         _timer.reset();
     }
     if (_fan != nullptr) {
+        setProperty("FanQuiet", false);
+        setProperty("FanLevel", FanControl::kFull, 32);
         if (_fan->endAtFullSpeed(IOSleep)) {
             PiBasic("stopped; the fan stays at full speed");
         } else {
@@ -127,6 +131,17 @@ IOReturn RP1Fan::callPlatformFunction(const OSSymbol *name, bool wait, void *pri
 {
     if (name->isEqualTo(kHaltRestart) || name->isEqualTo(kPanic)) {
         _fan->holdFullSpeed();
+        return kIOReturnSuccess;
+    }
+    if (name->isEqualTo(kQuiet)) {
+        const auto quiet = reinterpret_cast<uintptr_t>(priority);
+        if (quiet > 1) {
+            return kIOReturnBadArgument;
+        }
+        if (!takesCurves()) {
+            return kIOReturnNotReady;
+        }
+        _fan->askQuiet(quiet == 1);
         return kIOReturnSuccess;
     }
     return super::callPlatformFunction(name, wait, priority, type, details, unused);
@@ -228,6 +243,15 @@ void RP1Fan::update(IOTimerEventSource *)
         setProperty("FanCurve", _hasCurve ? "app" : "own");
         PiDetail("%s", _hasCurve ? "an app's curve counts now, never slower than the lowest one" : state.stalled ? "the fan stood still with the app's curve: our own again" : "our own curve again");
     }
+    if (state.quiet != _quiet) {
+        _quiet = state.quiet;
+        setProperty("FanQuiet", _quiet);
+        PiDetail("%s", _quiet ? "quiet, please: only the lowest curve counts for a while" : "no longer quiet");
+    }
+    if (state.quietEnded != _quietEnded) {
+        _quietEnded = state.quietEnded;
+        PiBasic("the fan stood still while it was to be quiet: no more quiet until the next start");
+    }
     const Temperature temperature = shown(state.temperature);
     // Others read these one by one and go by the code: so it comes first with a fault and last without one, and no wrong value is ever beside a code that calls it right.
     const auto showCode = [&](bool now) {
@@ -273,6 +297,8 @@ void RP1Fan::update(IOTimerEventSource *)
     }
     if (_timer->setTimeoutMS(kMilliseconds) != kIOReturnSuccess) {
         const bool isFull = _fan->endAtFullSpeed(IOSleep);
+        setProperty("FanQuiet", false);
+        setProperty("FanLevel", FanControl::kFull, 32);
         PiError("the timer failed; %s", isFull ? "the fan stays at full speed" : kMayBeSlow);
     }
 }

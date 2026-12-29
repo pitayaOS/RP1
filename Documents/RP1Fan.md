@@ -1,6 +1,6 @@
 # RP1Fan
 
-The fan of the Raspberry Pi 5 for macOS: an IOKit driver in C++. Every two seconds it sets the speed of the fan connector by the processor's temperature. Version 1.8.3.
+The fan of the Raspberry Pi 5 for macOS: an IOKit driver in C++. Every two seconds it sets the speed of the fan connector by the processor's temperature. Version 1.9.0.
 
 It needs [RP1](RP1.md), which publishes the nub it runs on; the node is `DeviceTree/fan-rp1.dtsi`. **Without both, the fan probably stands still:** the firmware leaves it off, and nothing else cools the board. So after a change of the kernel collection or the device tree, look for this line within the first seconds of a start, and switch off if it is missing:
 
@@ -35,7 +35,7 @@ When the USB ports lose their power (an over-current), the rotation reads 0 rpm 
 
 An app can set another curve through [FanCalls.h](../RP1Fan/FanCalls.h), plain C, to be copied into the app's project.
 
-- **It may be faster or quieter than the driver's own, but never slower than the lowest curve:** 64 from 0 degrees, 77 from 50, 128 from 60, 179 from 67.5, 255 from 75. The driver works out both every two seconds and takes the higher one, so no numbers of an app, and no app that hangs, can take the cooling away. Read the lowest curve with `kFanLook`; it may change.
+- **It may be faster or quieter than the driver's own, but never slower than the lowest curve:** 64 from 0 degrees, 77 from 50, 128 from 60, 179 from 67.5, 255 from 75. But for a wish for quiet, below, the driver works out both every two seconds and takes the higher one, so no numbers of an app, and no app that hangs, can take the cooling away. Read the lowest curve with `kFanLook`; it may change.
 - **It belongs to a connection.** When the app closes it, ends or is killed, the driver's own curve is back within two seconds. Nothing is kept over a restart.
 - **The last one that is set counts.** When it ends, the driver's own curve comes back and not an earlier app's.
 - **If the fan stands still** at another speed than the driver's own would be, that curve is given up, and the app sees `kFanStalled`.
@@ -43,9 +43,19 @@ An app can set another curve through [FanCalls.h](../RP1Fan/FanCalls.h), plain C
 
 **How warm it gets on the lowest curve:** about 59 degrees on a Pi 5 with its cooler and all four cores busy, at full clock speed. The temperature of the room is not known for this number, so it is no promise for a warm one or a closed case. There the curve itself is the guard: full speed from 75 degrees on.
 
+## Quiet while a microphone listens
+
+Another driver that knows of a listening microphone can wish for quiet, as [PitayaSMC](https://github.com/pitayaOS/PitayaSMC) does for macOS. Then only the lowest curve counts, above, in place of the driver's own or an app's.
+
+- It begins within two seconds and ends about two minutes after the last wish, or within two seconds when it is taken back.
+- **Cooling comes first:** full speed comes from 75 degrees on, and after every fault, as ever.
+- If the fan stands still at the slower speed, or within some seconds after it, there is no more quiet until the driver's next start. The same if the USB ports lose their power just then, as the rotation reads 0 rpm.
+- An app's curve stays set, does not count for that time, and comes back by itself.
+- The call is `callPlatformFunction("fan-quiet", false, 1 or 0 as a pointer, nullptr, nullptr, nullptr)`; `RP1Fan.hpp` has more. Success means that the wish is noted. Programs cannot call it themselves: PitayaSMC passes on what root, or a program with Apple's entitlement for it, asks for.
+
 ## What to look at
 
-`ioreg -rc RP1Fan` shows the temperature, the speed, the rotation, and `FanCurve`: "app" or "own"; `FanFault` and its number `FanFaultCode`, 0 for none; and `FanCount`, 1 if there is a fan and 0 if it has not turned since the start. Another kext finds these readings by the property `PitayaSensors`. The log has a line for each change of speed, "50.2 degrees, 2600 rpm at speed 64: now 102 of 255". With Raspberry Pi's Active Cooler expect 2000 to 3000 rpm at speed 64, 3500 to 4300 at 102, and 9000 to 9900 at 255; another fan differs.
+`ioreg -rc RP1Fan` shows the temperature, the speed, the rotation, and `FanCurve`: "app" or "own"; `FanQuiet`, true while a wish for quiet is granted (`FanLevel` says how fast the fan is: after a fault or from 75 degrees on it is at full speed all the same); `FanFault` and its number `FanFaultCode`, 0 for none; and `FanCount`, 1 if there is a fan and 0 if it has not turned since the start. Another kext finds these readings by the property `PitayaSensors`. The log has a line for each change of speed, "50.2 degrees, 2600 rpm at speed 64: now 102 of 255". With Raspberry Pi's Active Cooler expect 2000 to 3000 rpm at speed 64, 3500 to 4300 at 102, and 9000 to 9900 at 255; another fan differs.
 
 ## Build and test
 
@@ -53,7 +63,7 @@ An app can set another curve through [FanCalls.h](../RP1Fan/FanCalls.h), plain C
 Tools/build.sh Fan              # the kext
 Tools/build.sh test Fan         # the unit tests
 Tools/Fan/qemu-test.py          # the kext in QEMU, also a halt and a panic
-Tools/Fan/planted-bugs.py       # do the unit tests find mistakes in the apps' curves?
+Tools/Fan/planted-bugs.py       # do the unit tests find mistakes in the apps' curves and in quiet?
 Tools/Fan/stop-test.py          # the driver ends while an app's curve is in force; after it a kernel collection
 Tools/Fan/end-test.py           # a halt and a panic of macOS while an app's curve is in force; the same
 ```

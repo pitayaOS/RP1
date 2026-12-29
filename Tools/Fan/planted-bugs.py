@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""planted-bugs.py: do the fan's unit tests find mistakes in the code for an app's curve? Plants one bug after the other in a copy of FanControl.hpp or FanCurve.hpp and runs the tests: each has to be found, and the code
+"""planted-bugs.py: do the fan's unit tests find mistakes in the code for an app's curve and for quiet? Plants one bug after the other in a copy of FanControl.hpp, FanCurve.hpp or Fan.hpp and runs the tests: each has to be found, and the code
 as it is has to pass. Needs no Pi and no QEMU."""
 import concurrent.futures, pathlib, shutil, subprocess, sys, tempfile
 
@@ -21,8 +21,8 @@ BUGS = [
     ("our own curve is the lowest too", "!hasCurve() ? own :", "!hasCurve() ? lowest :"),
     ("the lowest curve's step stands still without an app", "const uint32_t lowest = follow(kLowest, kLowestCount, _lowestStep, temperature);", "const uint32_t lowest = hasCurve() ? follow(kLowest, kLowestCount, _lowestStep, temperature) : 0;"),
     ("the lowest shares our own step", "_lowestStep, temperature)", "_step, temperature)"),
-    ("only a faster speed is the app's doing", "_appAsked = speed != own;", "_appAsked = speed > own;"),
-    ("our own speed is the app's doing", "_appAsked = speed != own;", "_appAsked = hasCurve();"),
+    ("only a faster speed is the app's doing", "_appAsked = loud != own;", "_appAsked = loud > own;"),
+    ("our own speed is the app's doing", "_appAsked = loud != own;", "_appAsked = hasCurve();"),
     ("the lowest is full speed only at 80", "{ 75'000, kFull }", "{ 80'000, kFull }"),
     ("an app is told our own as the lowest", "write(look.lowest, FanControl::kLowest);", "write(look.lowest, FanControl::kSteps);"),
     ("our own step stands still beside an app's curve", "const uint32_t own = follow(kSteps, kStepCount, _step, temperature);", "const uint32_t own = hasCurve() ? kSteps[_step].speed : follow(kSteps, kStepCount, _step, temperature);"),
@@ -48,15 +48,43 @@ BUGS = [
     ("another speed is not noticed", " && curve.steps[i].speed == _app.steps[i].speed", ""),
     ("another temperature is not noticed", "curve.steps[i].from == _app.steps[i].from && ", ""),
     ("another count is not noticed", "bool same = curve.count == _app.count;", "bool same = _app.count > 0;"),
-    ("a curve with which the fan stalls stays", "                _app.count = 0;                         // or it", "                // or it"),
-    ("nobody is told of it", "                _stalled = true;\n", ""),
-    ("every fault ends the curve", "_fault == Fault::noRotation && _appAsked", "_appAsked"),
-    ("a stall at our own speed ends the curve", "_fault == Fault::noRotation && _appAsked", "_fault == Fault::noRotation"),
+    ("a curve with which the fan stalls stays", "                    _app.count = 0;                     // or it", "                    // or it"),
+    ("nobody is told of it", "                    _stalled = true;\n", ""),
+    ("every fault ends the curve", "_fault == Fault::noRotation && obeyed", "obeyed"),
+    ("a stall at our own speed ends the curve", "} else if (_appAsked) {", "} else if (hasCurve()) {"),
     ("a stall at the full speed after a fault ends the curve", "            _appAsked = false;\n", ""),
     ("told for ever", "        _stalled = false;\n        if", "        if"),
     ("setting a curve ends the full speed after a fault", "        _stalled = false;\n        if", "        _stalled = false;\n        _recovery = 0;\n        if"),
     ("the hysteresis is gone", "temperature < steps[step].from - kHysteresis", "temperature < steps[step].from"),
     ("a step begins too late", "temperature >= steps[step + 1].from", "temperature > steps[step + 1].from"),
+    # Quiet
+    ("a wish changes nothing", "_quiet ? lowest : loud;", "loud;"),
+    ("quiet for ever", "_quiet ? lowest : loud;", "lowest;"),
+    ("quiet is our own curve", "_quiet ? lowest : loud;", "_quiet ? own : loud;"),
+    ("quiet stops at the least speed", "_quiet ? lowest : loud;", "_quiet ? kLowest[0].speed : loud;"),
+    ("an app's faster curve stays loud", "_quiet ? lowest : loud;", "_quiet && !hasCurve() ? lowest : loud;"),
+    ("a stall never ends the wishes", "                    _quietEnded = true; ", "                    (void)0; "),
+    ("every stall ends the wishes", "if (_quietLately > 0) {", "if (quiet) {"),
+    ("every fault ends the wishes", "            _quiet = quiet && !_quietEnded;\n            _appAsked", "            _quietEnded = _quietEnded || _quietLately > 0;\n            _quiet = quiet && !_quietEnded;\n            _appAsked"),
+    ("a stall at the full speed after a fault ends the wishes", "            _quietLately = 0;\n", ""),
+    ("a standstill is blamed for one update only", "speed != loud ? kCoasting :", "speed != loud ? 1 :"),
+    ("it is blamed one update too long", "kCoasting = 5;", "kCoasting = 6;"),
+    ("it is blamed for ever", "_quietLately > 0 ? _quietLately - 1 : 0;", "_quietLately;"),
+    ("the app is blamed for the wish", "                if (_quietLately > 0) {\n                    _quietEnded = true;                 // and not the app's curve, which had no part in it\n                } else if (_appAsked) {", "                _quietEnded = _quietEnded || _quietLately > 0;\n                if (_appAsked) {"),
+    ("another speed than the one asked for is blamed", "_fault == Fault::noRotation && obeyed", "_fault == Fault::noRotation"),
+    ("nobody says that the fan was at full speed", "state.before != FanControl::kFull && !state.restarted", "!state.restarted"),
+    ("nobody says that the settings were wrong", "state.before != FanControl::kFull && !state.restarted", "state.before != FanControl::kFull"),
+    ("a wish that has ended still counts", "        _quiet = quiet && !_quietEnded;\n        if", "        _quiet = quiet;\n        if"),
+    ("it still says quiet after the stall", "            _quiet = quiet && !_quietEnded;\n            _appAsked", "            _quiet = quiet;\n            _appAsked"),
+    ("with a fault it does not say quiet", "            _quiet = quiet && !_quietEnded;\n            _appAsked", "            _quiet = false;\n            _appAsked"),
+    ("a wish holds twice as long", "kUpdates = 60;", "kUpdates = 120;"),
+    ("one update too few", "        _left--;\n        return true;", "        return --_left > 0;"),
+    ("a wish does not end", "        _left--;\n        return true;", "        return true;"),
+    ("a second wish does not count", "            _left = asked == kQuiet ? kUpdates : 0;", "            _left = asked == kNoLonger ? 0 : _left > 0 ? _left : kUpdates;"),
+    ("a wish adds to the last", "            _left = asked == kQuiet ? kUpdates : 0;", "            _left = asked == kQuiet ? _left + kUpdates : 0;"),
+    ("it cannot be taken back", "            _left = asked == kQuiet ? kUpdates : 0;", "            _left = asked == kQuiet ? kUpdates : _left;"),
+    ("one wish is seen again and again", "__atomic_exchange_n(&_asked, kNothing, __ATOMIC_RELAXED)", "__atomic_load_n(&_asked, __ATOMIC_RELAXED)"),
+    ("the wish does not reach the control", "state.rpm, _wish.update(), ", "state.rpm, false, "),
     # Whose curve: FanCurve.hpp
     ("a closed connection still sets", "if (!client.open) {", "if (false) {"),
     ("a bad curve leaves the caller's old one", "            reset(client);\n            return Result::bad;", "            return Result::bad;"),
@@ -92,7 +120,7 @@ def plant(number: int) -> tuple[int, bool, str]:
         shutil.copytree(ROOT / "Tests/Fan", folder / "Tests/Fan")
         if number >= 0:
             _, old, new = BUGS[number]
-            path = next((path for path in (folder / "RP1Fan" / file for file in ("FanControl.hpp", "FanCurve.hpp")) if old in path.read_text()), folder / "RP1Fan/FanControl.hpp")
+            path = next((path for path in (folder / "RP1Fan" / file for file in ("FanControl.hpp", "FanCurve.hpp", "Fan.hpp")) if old in path.read_text()), folder / "RP1Fan/FanControl.hpp")
             text = path.read_text()
             if text.count(old) != 1:
                 return number, False, f"cannot be planted: {text.count(old)} places"

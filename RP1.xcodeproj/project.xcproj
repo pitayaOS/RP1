@@ -389,11 +389,11 @@
         "INFOPLIST_FILE": "RP1Fan/Info.plist",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "",
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
-        "MARKETING_VERSION": "1.8",
+        "MARKETING_VERSION": "1.9",
         "MODULE_NAME": "io.xcr.RP1Fan",
         "MODULE_START": "0",
         "MODULE_STOP": "0",
-        "MODULE_VERSION": "1.8.3",
+        "MODULE_VERSION": "1.9.0",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",

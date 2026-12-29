@@ -15,9 +15,13 @@
 //    FanFaultCode        the same as a number, 0 for "none": FanControl::Fault
 //    FanCount            1 if there is a fan, 0 if it has never turned since the start; not there while that is not known
 //    FanCurve            "app" if an app's curve is in force, else "own"
+//    FanQuiet            true while a wish for quiet is granted. The fan can be at full speed all the same: after a fault, or from 75 degrees on
 //    PitayaSensors       true: whoever looks for temperature and fan, whatever the board, finds them by this
 //
 //  FanCalls.h has the calls with which an app sets a curve, FanCurve.hpp whose curve counts.
+//
+//  Another driver that knows of a listening microphone may call callPlatformFunction("fan-quiet", false, 1 or 0 as a pointer, nullptr, nullptr, nullptr): quiet for
+//  about two minutes from the last 1 on, or no longer. Success says that the wish is noted, not that the fan is quiet: cooling comes first.
 //
 //  It runs only on a nub of the driver RP1 (the provider has the property `rp1-nub`), which hands it its registers and has set its
 //  clock.
@@ -110,6 +114,7 @@ private:
     volatile bool _ready;       ///< From start() to the end
     uint64_t _number;           ///< Of the curve that the fan has. Only the timer uses it, and the next two
     bool _hasCurve;             ///< As last shown
+    bool _quiet, _quietEnded;   ///< As last shown
 };
 
 /// One connection of an app. Its curve ends with it.

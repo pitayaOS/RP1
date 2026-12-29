@@ -6,7 +6,7 @@
 QEMU has neither RP1 nor the BCM2712's sensor. Memory that holds a temperature and a rotation stands for them, fan-plugin.cpp makes the PWM's few reactions
 out of it, and QEMU's monitor reads back the speed. PLUGIN=<path>: another build of the plugin, as the one for x86-64 Linux, which plugin-linux.sh makes: then the machines can run there. The node is below RP1's, on the driver RP1. In two more boots pid 1 (last-init.s) ends the machine once
 the fan has slowed down, by a halt and by a panic: then it must be at full speed. In the last the node is in arm-io, outside of RP1's: the driver
-must say so and touch nothing. Not tested this way: the real PWM, clock, pin and fan. Needs Tools/build.sh."""
+must say so and touch nothing. In one RP1Test.kext asks the driver for quiet. Not tested this way: the real PWM, clock, pin and fan. Needs Tools/build.sh."""
 import concurrent.futures
 import os
 import re
@@ -24,6 +24,7 @@ import qemu
 
 BASE = 0x42000000  # RAM that neither the harness nor the kernel uses; laid out as RP1, with the sensor after it
 PWM, CLOCKS, PINS, PADS, MONITOR = (BASE + n for n in (0x9C000, 0x18000, 0xD8000, 0xF8000, 0x400000))
+TEST = os.environ.get("RP1TEST_KEXT", os.path.join(ROOT, "build/xcode/Build/Products/Release/RP1Test.kext"))
 RP1 = os.environ.get("RP1_KEXT", os.path.join(ROOT, "build/xcode/Build/Products/Release/RP1.kext"))
 LOG = "RP1Fan: "
 ARGS = "cpus=4 slto_us=3000000 tlto_us=3000000 rp1fan-log=1"  # the latter two: a busy Mac stops QEMU's cores, and the kernel would call it a deadlock
@@ -132,6 +133,25 @@ def run(name, monitor, rpm, duty, line):
     return bool(started) and got == want and good and LOG + line in text and "degrees, on RP1's nub" in text and "panic(" not in text, got
 
 
+ASKS = """        ask-the-fan {
+            name = "ask-the-fan";
+            compatible = "xcr,rp1-test";
+            test-quiet = "RP1Fan";
+        };
+"""
+
+
+def quiet(name):
+    """61 degrees: 153 of 255 by the driver's own curve, 128 by the lowest one"""
+    with tempfile.TemporaryDirectory() as tmp, boot(name, [node(0x1000), ASKS], CASES["61 degrees"][0], 2400, tmp) as m:
+        ended = m.wait_for(r"RP1Test: quiet: \w+", 90)
+        got, text = registers(m)["duty"], m.text()
+    said = re.findall(r"RP1Test: (?:FanQuiet (yes|no) after (\d+) ms, level (\d+)|before: level (\d+))", text)
+    levels = [(q or "before", int(level or before)) for q, _, level, before in said]
+    good = levels == [("before", 153), ("no", 153), ("no", 153), ("yes", 128), ("no", 153), ("yes", 128)] and all(int(ms) <= 2500 for _, ms, _, _ in said if ms)
+    return bool(ended) and good and got == 1004 and "quiet: passed" in text and "WRONG" not in text and "panic(" not in text, {"duty": got, "levels": levels, "ms": [ms for _, ms, _, _ in said if ms]}
+
+
 def refuse(name):
     with tempfile.TemporaryDirectory() as tmp, boot(name, [OLD], WARM, 2400, tmp) as m:
         said = m.wait_for(re.escape(LOG + "test-fan: not on a nub of RP1") + ".*THE FAN STAYS AS THE FIRMWARE LEFT IT", 60)
@@ -161,9 +181,9 @@ if len(sys.argv) < 2:
     built = os.path.getmtime(os.path.join(KEXT, "Contents/MacOS/RP1Fan"))
     if any(os.path.getmtime(os.path.join("RP1Fan", name)) > built for name in os.listdir("RP1Fan")):
         sys.exit("the kext is older than its sources: run Tools/build.sh")
-subprocess.run(["../Shared/kc.sh", "build/kc/fan", "--kext", KEXT, "--kext", RP1], check=True)
+subprocess.run(["../Shared/kc.sh", "build/kc/fan", "--kext", KEXT, "--kext", RP1, "--kext", TEST], check=True)
 failed = 0
-all_cases = [(test, case, values) for test, cases in ((run, CASES), (end, ENDS), (refuse, {"old node": ()})) for case, values in cases.items()]
+all_cases = [(test, case, values) for test, cases in ((run, CASES), (end, ENDS), (refuse, {"old node": ()}), (quiet, {"quiet": ()})) for case, values in cases.items()]
 with concurrent.futures.ThreadPoolExecutor(4) as pool:      # four machines at once, each with files of its own
     for (test, name, _), (ok, got) in zip(all_cases, pool.map(lambda c: c[0](c[1], *c[2]), all_cases)):
         failed += not ok

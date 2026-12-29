@@ -17,6 +17,7 @@
 //    test-compute        <milliseconds>, optional: so long all cores compute, without interrupts, to warm the chip
 //    test-cooling        <class name>, optional: a load starts only when this driver reports a fan that turns below full speed, and ends when the fan
 //                        fails or the chip is at 80 degrees. Its properties Temperature, FanRPM, FanLevel and FanFault are logged
+//    test-quiet          <class name>, alone: this driver of a fan is asked for quiet, as a driver that knows of a listening microphone does, and its answers are looked at
 //    test-fake           <address>, 64 bits: in QEMU, where the memory is that plays RP1 (FakeRP1.hpp)
 //
 
@@ -69,6 +70,8 @@ private:
     static void compute(void *argument, wait_result_t);
     bool findFan(IOService *provider, OSSharedPtr<IOService> &fan);
     bool computed(IOService *provider, uint32_t length);
+    static void askForQuiet(void *argument, wait_result_t);
+    static bool quietBecomes(IOService *fan, bool quiet);
 
     void raise();
     void lower();
@@ -102,6 +105,9 @@ bool RP1Test::start(IOService *provider)
     const uint64_t start = milliseconds();
     _nub = provider;
     _name = provider->getName();
+    if (provider->getProperty("test-quiet") != nullptr) {
+        return startThread(&RP1Test::askForQuiet);
+    }
     bool good = testRegisters(provider);
     int type;
     if (provider->getInterruptType(0, &type) == kIOReturnSuccess) {
@@ -431,6 +437,54 @@ bool RP1Test::findFan(IOService *provider, OSSharedPtr<IOService> &fan)
         return false;
     }
     return true;
+}
+
+/// Within the two seconds that it may take, and a little more.
+bool RP1Test::quietBecomes(IOService *fan, bool quiet)
+{
+    const uint64_t from = milliseconds();
+    for (;;) {
+        OSSharedPtr<OSObject> property(fan->copyProperty("FanQuiet"), OSNoRetain);
+        const bool there = property.get() == (quiet ? kOSBooleanTrue : kOSBooleanFalse);
+        const uint64_t took = milliseconds() - from;
+        if (there || took > 3000) {
+            IOSleep(100);                           // the speed is written after it
+            Log("FanQuiet %s after %llu ms, level %u%s", quiet ? "yes" : "no", took, number(fan, "FanLevel"), there ? "" : ": WRONG: it is not");
+            return there;
+        }
+        IOSleep(10);
+    }
+}
+
+void RP1Test::askForQuiet(void *argument, wait_result_t)
+{
+    auto self = static_cast<RP1Test *>(argument);
+    bool good = false;
+    if (auto name = OSDynamicCast(OSData, self->_nub->getProperty("test-quiet"))) {      // in here, as thread_terminate() never returns and would leave the references behind
+        OSSharedPtr<OSDictionary> matching(IOService::serviceMatching(static_cast<const char *>(name->getBytesNoCopy())), OSNoRetain);
+        OSSharedPtr<IOService> fan(IOService::waitForMatchingService(matching.get(), 30 * NSEC_PER_SEC), OSNoRetain);
+        OSSharedPtr<const OSSymbol> quiet(OSSymbol::withCString("fan-quiet"), OSNoRetain), other(OSSymbol::withCString("fan-quite"), OSNoRetain);
+        if (fan) {
+            const auto call = [&](const OSSymbol *what, uintptr_t value, IOReturn want) {
+                const IOReturn got = fan->callPlatformFunction(what, false, reinterpret_cast<void *>(value), nullptr, nullptr, nullptr);
+                Log("%s %llu: 0x%x%s", what->getCStringNoCopy(), static_cast<unsigned long long>(value), got, got == want ? "" : ": WRONG");
+                return got == want;
+            };
+            IOSleep(5000);                              // two updates: its own speed
+            Log("before: level %u", number(fan.get(), "FanLevel"));
+            good = quietBecomes(fan.get(), false);
+            good = call(other.get(), 1, kIOReturnUnsupported) && good;
+            good = call(quiet.get(), 2, kIOReturnBadArgument) && good;
+            good = call(quiet.get(), ~0ul, kIOReturnBadArgument) && good;
+            good = quietBecomes(fan.get(), false) && good;
+            good = call(quiet.get(), 1, kIOReturnSuccess) && quietBecomes(fan.get(), true) && good;
+            good = call(quiet.get(), 0, kIOReturnSuccess) && quietBecomes(fan.get(), false) && good;
+            good = call(quiet.get(), 1, kIOReturnSuccess) && quietBecomes(fan.get(), true) && good;
+        }
+    }
+    Log("quiet: %s", good ? "passed" : "FAILED");
+    OSDecrementAtomic(&self->_threads);
+    thread_terminate(current_thread());
 }
 
 /// All of a core, but for a moment in every 50 ms that lets the others go on.
