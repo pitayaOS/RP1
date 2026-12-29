@@ -532,6 +532,35 @@ static long gap(long value)
     return r < 0 ? r : now;
 }
 
+/// net.rp1eth.sparing, the same way
+static long sparing(long value)
+{
+    int now = -1, wanted = (int)value;
+    size_t size = sizeof(now);
+    static const char name[] = "net.rp1eth.sparing";
+    long r = sys(SYS_sysctlbyname, (long)name, sizeof(name) - 1, (long)&now, (long)&size, value >= 0 ? (long)&wanted : 0, value >= 0 ? sizeof(wanted) : 0);
+    return r < 0 ? r : now;
+}
+
+/// net.rp1eth.counts, and of it how many milliseconds the driver has kept quiet about sent packets; -1 if it does not say
+static char counts[256];
+static long quiet(void)
+{
+    static const char name[] = "net.rp1eth.counts", word[] = "busyms ";
+    size_t size = sizeof(counts) - 1;
+    if (sys(SYS_sysctlbyname, (long)name, sizeof(name) - 1, (long)counts, (long)&size, 0, 0) < 0) return -1;
+    counts[size < sizeof(counts) ? size : sizeof(counts) - 1] = 0;
+    for (const char *c = counts; *c; c++) {
+        int same = 0;
+        while (word[same] && c[same] == word[same]) same++;
+        if (word[same]) continue;
+        long value = 0;
+        for (c += same; *c >= '0' && *c <= '9'; c++) value = value * 10 + *c - '0';
+        return value;
+    }
+    return -1;
+}
+
 /// The options switched while the system runs, each after the interface goes down and up, and traffic again with each
 static void switched(void)
 {
@@ -557,6 +586,33 @@ static void switched(void)
         wait_for(-1, 1500);                                     // the timer takes it over within a second
         check("the sysctl takes the gap, and there is still an answer", before >= 0 && gap(-1) == gaps[i] && echo(1472), gaps[i]);
     }
+    static const char name[] = "net.rp1eth.streamgap";          // the boot-arg's bit 32 has it at 200
+    int now = -1, bad = 201, longest = 200;
+    size_t size = sizeof(now);
+    const long refused = sys(SYS_sysctlbyname, (long)name, sizeof(name) - 1, 0, 0, (long)&bad, sizeof(bad));
+    const long was = sys(SYS_sysctlbyname, (long)name, sizeof(name) - 1, (long)&now, (long)&size, (long)&longest, sizeof(longest));
+    check("a longer gap for streams: taken, and one out of range refused", refused < 0 && was >= 0 && (now == 0 || now == 200) && tcp(AF_INET, &(struct sockaddr_in) { sizeof(struct sockaddr_in), AF_INET, htons(7), { htonl(0x0a000001) }, { 0 } }, sizeof(struct sockaddr_in)), now);
+    sys(SYS_sysctlbyname, (long)name, sizeof(name) - 1, 0, 0, (long)&now, sizeof(now));
+    const long first = sparing(-1);                             // the boot-arg's bit 16
+    for (int i = 0; i < 4; i++) {
+        const int wanted = i & 1 ? (int)first : !first;
+        const long before = sparing(wanted);
+        struct sockaddr_in host = { sizeof(host), AF_INET, htons(7), { htonl(0x0a000001) }, { 0 } };
+        const int good = tcp(AF_INET, &host, sizeof(host)) && echo(1472);
+        check("sparing or not, switched while it runs: TCP and an answer", before >= 0 && sparing(-1) == wanted && good, wanted);
+    }
+    check("sparing is yes or no", sparing(2) < 0 && sparing(-1) == first, sparing(-1));
+    // Many packets without a pause and without an answer: the driver keeps quiet about them if it may, and never if it may not
+    for (int i = 0; i < 2; i++) {
+        const int wanted = i == 0 ? !first : (int)first;
+        sparing(wanted);
+        wait_for(-1, 50);
+        const long before = quiet(), end = microseconds() + 10000000;
+        while (before >= 0 && microseconds() < end && quiet() - before < 20) for (int n = 0; n < 200; n++) to(9, out, 200);
+        const long kept = quiet() - before;
+        check("quiet about many packets if it may, and only then", before >= 0 && (wanted ? kept >= 20 : kept == 0) && echo(1472), kept);
+    }
+    say("net: counts %s\n", counts);
     check("a gap out of range is refused", gap(201) < 0 && gap(-1) == 50, gap(-1));
     check("an option out of range is refused", options(16) < 0 && options(-1) == 0, options(-1));
     ask(9003, 0);

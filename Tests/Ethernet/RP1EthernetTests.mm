@@ -173,9 +173,11 @@ struct Hardware {
     }
 
     uint32_t reads = 0;                         ///< over PCIe
+    bool ordered = true;                        ///< a barrier came after the last read: without one the processor may look at the rings before it
     uint32_t read(uint32_t offset)
     {
         reads++;
+        ordered = false;
         arrive();
         if (dead) {
             return ~0u;
@@ -477,7 +479,7 @@ struct Registers {
 
 struct Platform {
     Hardware *hardware = nullptr;
-    void barrier() const { __asm__ volatile ("" ::: "memory"); }
+    void barrier() const { __asm__ volatile ("" ::: "memory"); hardware->ordered = true; }
     void delay(uint32_t microseconds) const
     {
         hardware->arrive();
@@ -539,7 +541,7 @@ struct Machine {
             const GEM::Report next = once();
             hardware.arrive();
             all.received += next.received; all.receivedBytes += next.receivedBytes; all.receiveErrors += next.receiveErrors;
-            all.noMemory += next.noMemory; all.overruns += next.overruns; all.sent += next.sent; all.sendErrors += next.sendErrors;
+            all.noMemory += next.noMemory; all.noBuffer += next.noBuffer; all.overruns += next.overruns; all.sent += next.sent; all.sendErrors += next.sendErrors;
             all.fatal |= next.fatal; all.gone |= next.gone;
         }
         return all;
@@ -677,7 +679,8 @@ struct Machine {
     XCTAssertFalse(m.hardware.receive(packet(999)));
     const GEM::Report report = m.service();
     XCTAssertEqual(report.received, kEntries - 1);
-    XCTAssertEqual(report.overruns, 1);
+    XCTAssertEqual(report.noBuffer, 1);
+    XCTAssertEqual(report.overruns, 0);
     XCTAssert(m.hardware.receive(packet(1000)));
     XCTAssertEqual(m.service().received, 1);
     XCTAssert(m.received.back() == packet(1000));
@@ -862,7 +865,7 @@ struct Machine {
 
 /// As on a Pi 5 with 1.6.1: the last packets of a burst stayed in the ring until the next one was sent, 3 to 10 of 100 times.
 /// `net`: service() is also called each 80 packets' time as long as something waits, as the driver's timer does. Returns how many of the bursts were not whole
-static uint32_t burstsLeftBehind(bool lingers, bool net, uint32_t &violations)
+static uint32_t burstsLeftBehind(bool lingers, bool net, uint32_t &violations, bool busy = false)
 {
     uint32_t behind = 0;
     for (uint32_t seed = 1; seed <= 120; seed++) {
@@ -871,6 +874,7 @@ static uint32_t burstsLeftBehind(bool lingers, bool net, uint32_t &violations)
         m.hardware.readsAhead = 1 + seed % 4;
         m.hardware.tellsWhenItStops = seed & 4;
         m.hardware.lingers = lingers;
+        m.gem.setBusy(busy);
         const uint32_t count = 1 + random() % 40;
         uint32_t given = 0;
         while (given < count) {
@@ -900,6 +904,114 @@ static uint32_t burstsLeftBehind(bool lingers, bool net, uint32_t &violations)
     XCTAssertGreaterThan(burstsLeftBehind(true, false, violations), 0, @"one that stops a little later: else this says nothing of the net");
     XCTAssertEqual(burstsLeftBehind(true, true, violations), 0, @"one that stops a little later, with the net");
     XCTAssertEqual(violations, 0);
+}
+
+/// A busy GEM tells nobody of its packets, so all of this is up to the look at each millisecond.
+- (void)testNothingStaysBehindWhileItIsBusy
+{
+    uint32_t violations = 0;
+    XCTAssertEqual(burstsLeftBehind(false, true, violations, true), 0);
+    XCTAssertEqual(burstsLeftBehind(true, true, violations, true), 0);
+    XCTAssertEqual(violations, 0);
+}
+
+- (void)testABusyGEMTellsOfReceivedPacketsOnly
+{
+    Machine m;
+    m.gem.setBusy(true);
+    XCTAssert(m.gem.busy());
+    for (int i = 0; i < 5; i++) {
+        XCTAssert(m.send(packet(i)));
+        XCTAssertFalse(m.hardware.line);
+    }
+    m.hardware.receive(packet(9));
+    XCTAssert(m.hardware.line);
+    const uint32_t before = m.hardware.reads;
+    const GEM::Report report = m.once();
+    m.hardware.arrive();
+    XCTAssertEqual(report.received, 1);
+    XCTAssertEqual(report.sent, 5);                         // taken back with it
+    XCTAssertLessThanOrEqual(m.hardware.reads - before, 2); // the second for the event that the ring for sending is empty, which holds no line
+    XCTAssertFalse(m.hardware.line);
+    m.gem.setBusy(false);
+    XCTAssert(m.send(packet(6)));
+    XCTAssert(m.hardware.line);
+    XCTAssertEqual(m.service().sent, 1);
+    XCTAssertEqualObjects(m.violations(), @"");
+}
+
+/// Whoever waits for room gets an interrupt, wherever the packets were when the ring got full: `out` have left by then. With `lost` the transmitter has
+/// missed the starts after its first packet and stands still, and nobody was told.
+- (void)testWhoeverWaitsForRoomIsWoken
+{
+    for (bool lost : { false, true }) {
+        for (uint32_t out = 0; out <= (lost ? 1 : 20); out++) {
+            Machine m;
+            m.gem.setMost(20);
+            m.gem.setBusy(true);
+            m.hardware.readsAhead = 30;
+            m.hardware.transmitterHangs = !lost;
+            uint32_t taken = 0;
+            while (!m.gem.full()) {
+                XCTAssert(m.send(packet(taken++)));
+                if (!lost) {                                // it sees each one in time
+                    m.hardware.foundEnd = false;
+                    m.hardware.readAhead();
+                }
+            }
+            for (uint32_t i = 0; i < out; i++) {
+                m.hardware.step();
+            }
+            XCTAssertFalse(m.hardware.line);
+            GEM::Report report;
+            const bool room = m.gem.roomAfterAll(report);
+            m.hardware.arrive();
+            XCTAssertEqual(room, out > 0);
+            XCTAssertEqual(report.sent, out);
+            uint32_t sent = report.sent;
+            for (int i = 0; i < 40 && !m.gem.halfEmpty(); i++) {
+                m.hardware.step();
+                if (m.hardware.line) {                      // and never without it
+                    sent += m.once().sent;
+                }
+            }
+            XCTAssert(m.gem.halfEmpty() || (lost && room), @"%u", out);     // with room the driver goes on, and its next packet starts the transmitter
+            if (m.gem.halfEmpty() && !room) {
+                m.hardware.arrive();
+                XCTAssertEqual(m.hardware.mask & Chip::kTransmitted, 0, @"quiet again as soon as there is room");
+            }
+            for (int i = 0; i < 80; i++) {
+                m.hardware.step();
+                if (i % 40 == 0) {
+                    sent += m.once().sent;
+                }
+            }
+            sent += m.once().sent;
+            XCTAssertEqual(sent, 20);
+            XCTAssertEqual(m.hardware.wire.size(), 20);
+            XCTAssertEqualObjects(m.violations(), @"");
+        }
+    }
+}
+
+- (void)testBusyEndsWithAStart
+{
+    Machine m;
+    m.gem.setBusy(true);
+    m.hardware.arrive();
+    XCTAssertEqual(m.hardware.registers[Chip::kModeration] >> 16, 125);
+    XCTAssertEqual(m.hardware.registers[Chip::kModeration] & 0xff, 62);
+    m.gem.stop();
+    m.gem.setBusy(true);                                    // it stands still: nothing to be busy with
+    m.gem.start();
+    m.hardware.arrive();
+    XCTAssertFalse(m.gem.busy());
+    XCTAssertNotEqual(m.hardware.mask & Chip::kTransmitted, 0);
+    XCTAssertEqual(m.hardware.registers[Chip::kModeration] >> 16, 50);
+    XCTAssert(m.send(packet(1)));
+    XCTAssert(m.hardware.line);
+    XCTAssertEqual(m.service().sent, 1);
+    XCTAssertEqualObjects(m.violations(), @"");
 }
 
 /// Of the three areas none crosses 4 GiB, and one read for an interrupt is enough: each costs about a microsecond of the processor's time.
@@ -1044,6 +1156,58 @@ static uint32_t burstsLeftBehind(bool lingers, bool net, uint32_t &violations)
     XCTAssert((m.received == std::vector<Packet> { packet(1), packet(2) }));
     XCTAssertFalse(m.hardware.line);
     XCTAssertEqualObjects(m.violations(), @"");
+}
+
+/// On ARM a read from a device does not hold back a later look at normal memory. A pass that finds nothing has no other barrier, and that is the one that would leave a packet behind.
+- (void)testLooksAtTheRingsOnlyAfterTheEvents
+{
+    Machine m;
+    m.hardware.raise(Chip::kTransmitted);
+    XCTAssertEqual(m.once().received, 0);
+    XCTAssert(m.hardware.ordered);
+    m.gem.setMost(8);
+    m.gem.setBusy(true);
+    m.hardware.transmitterHangs = true;
+    for (uint32_t i = 0; !m.gem.full(); i++) {
+        XCTAssert(m.send(packet(i)));
+    }
+    GEM::Report report;
+    XCTAssertFalse(m.gem.roomAfterAll(report));
+    XCTAssert(m.hardware.ordered);
+}
+
+/// The driver looks each millisecond and finds that many packets go out, while somebody waits for a ring that was full and is not half empty yet.
+- (void)testWhoeverWaitsIsWokenAlsoWhenItGetsBusyMeanwhile
+{
+    for (uint32_t out = 0; out < 10; out++) {
+        Machine m;
+        m.gem.setMost(20);
+        m.hardware.readsAhead = 30;
+        m.hardware.transmitterHangs = true;
+        for (uint32_t i = 0; !m.gem.full(); i++) {
+            XCTAssert(m.send(packet(i)));
+            m.hardware.foundEnd = false;
+            m.hardware.readAhead();
+        }
+        for (uint32_t i = 0; i < out; i++) {
+            m.hardware.step();
+        }
+        XCTAssertEqual(m.once().sent, out);
+        XCTAssertFalse(m.gem.halfEmpty());
+        m.gem.setBusy(true);
+        m.hardware.arrive();
+        uint32_t steps = 0;
+        for (; !m.gem.halfEmpty() && steps < 40; steps++) {
+            m.hardware.step();
+            if (m.hardware.line) {
+                m.once();
+            }
+        }
+        XCTAssertEqual(steps, 10 - out, @"as soon as half of it is empty");
+        m.hardware.arrive();
+        XCTAssertEqual(m.hardware.mask & Chip::kTransmitted, 0);
+        XCTAssertEqualObjects(m.violations(), @"");
+    }
 }
 
 - (void)testMoreWorkKeepsTheLineUp
@@ -1432,6 +1596,65 @@ struct Interrupted {
     PHY::Link link = { 1000, true, true };
     XCTAssertFalse(PHY::readLink(silent.gem, link));
     XCTAssertEqual(link.megabits, 1000, @"no answer is no news");
+}
+
+/// What comes in for so many milliseconds, in passes `gap` microseconds apart. Returns for how many of the windows a stream was seen
+static uint32_t windowsWithAStream(GEM::Stream &stream, uint64_t &now, uint32_t milliseconds, double packetsPerSecond, uint32_t bytes, uint32_t gap = 50)
+{
+    uint32_t seen = 0;
+    double owed = 0;
+    for (const uint64_t end = now + milliseconds * 1000; now < end; now += gap) {
+        owed += packetsPerSecond * gap / 1e6;
+        const uint32_t packets = uint32_t(owed);
+        owed -= packets;
+        seen += stream.look(now, packets, packets * bytes) != 0 && stream.runs();
+    }
+    return seen;
+}
+
+- (void)testKnowsAStreamFromManyQuestions
+{
+    const struct { const char *what; double packets; uint32_t bytes; bool stream; } kinds[] = {
+        { "a stream at 1000 Mbit/s", 81'000, 1514, true }, { "a stream of half that", 40'000, 1514, false }, { "one that reads blocks of 32 KB", 41'000, 1514, false }, { "blocks of 64 KB, quick answers", 66'000, 1514, false }, { "acknowledgements of a stream out", 2'400, 66, false },
+        { "eight that ask", 31'000, 130, false }, { "one that asks", 3'900, 130, false }, { "a stream at 100 Mbit/s", 8'100, 1514, false }, { "a film", 1'600, 1514, false },
+        { "the smallest packets at full speed", 1'488'000, 60, false }, { "short ones at full speed", 800'000, 130, false }, { "nothing", 0, 0, false },
+    };
+    for (const auto &kind : kinds) {
+        for (uint32_t gap : { 50, 200 }) {
+            GEM::Stream stream;
+            uint64_t now = 123'456'789;
+            stream.look(now, 0, 0);
+            const uint32_t seen = windowsWithAStream(stream, now, 1000, kind.packets, kind.bytes, gap);
+            XCTAssert(kind.stream ? seen >= 98 : seen == 0, @"%s: %u", kind.what, seen);
+        }
+    }
+    // It begins and ends within two windows, does not come and go at a rate in between, and a long silence ends it with the first packet after it
+    GEM::Stream stream;
+    uint64_t now = 5;
+    windowsWithAStream(stream, now, 21, 81'000, 1514);
+    XCTAssert(stream.runs());
+    XCTAssertGreaterThanOrEqual(windowsWithAStream(stream, now, 200, 66'000, 1514), 19);
+    windowsWithAStream(stream, now, 21, 2'000, 1514);
+    XCTAssertFalse(stream.runs());
+    XCTAssertEqual(windowsWithAStream(stream, now, 200, 66'000, 1514), 0);
+    windowsWithAStream(stream, now, 21, 81'000, 1514);
+    XCTAssert(stream.runs());
+    now += 3'600'000'000;
+    XCTAssertEqual(stream.look(now, 1, 1514), 1'000'000, @"no more than a second is counted");
+    XCTAssertFalse(stream.runs());
+    // Between two windows it says nothing new
+    XCTAssertEqual(stream.look(now + 9'999, 800, 1'211'200), 0);
+    XCTAssertFalse(stream.runs());
+    XCTAssertEqual(stream.look(now + 10'000, 0, 0), 10'000);
+    XCTAssert(stream.runs());
+    // The ring was full: over at once, and for a second, though as much comes in as before
+    XCTAssertEqual(stream.look(now + 10'200, 16, 24'224, 3), 200);
+    XCTAssertFalse(stream.runs());
+    now += 10'200;
+    XCTAssertEqual(windowsWithAStream(stream, now, 990, 81'000, 1514), 0);
+    XCTAssertGreaterThan(windowsWithAStream(stream, now, 100, 81'000, 1514), 5);
+    XCTAssertEqual(stream.look(now, 0, 0, 1) != 0, true);
+    XCTAssertEqual(stream.look(now + 100, 0, 0, 1), 0, @"it had ended already");
 }
 
 - (void)testSpacesTheInterrupts

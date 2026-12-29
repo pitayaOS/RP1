@@ -128,6 +128,8 @@ private:
     void watch(uint32_t milliseconds);
     void watchFired(IOTimerEventSource *source);
     GEM::Report serve();
+    void adaptGap(const GEM::Report &report);
+    static uint64_t microseconds();
     void checkGEM();
     void checkLink();
     void logDelays(const char *when);
@@ -135,6 +137,7 @@ private:
     void countDamaged();
     void account(const GEM::Report &report);
     bool makeRoom();
+    bool roomAfterAll();
     bool send(mbuf_t packet);
     void countOutput(UInt32 packets, UInt32 errors);
     Checksum::Fields prepareChecksums(mbuf_t packet, uint32_t length);
@@ -166,7 +169,35 @@ public:
         return good;
     }
 
+    /// Whether the GEM may keep quiet about packets that went out while there are many. watchFired() takes a new answer over.
+    bool sparing() const { return __atomic_load_n(&_sparing, __ATOMIC_RELAXED); }
+    void setSparing(bool on) { __atomic_store_n(&_sparing, on, __ATOMIC_RELAXED); }
+    /// The gap while a stream comes in, if it is longer than the other; 0: always the other. serve() takes it over
+    uint32_t streamGap() const { return __atomic_load_n(&_streamGap, __ATOMIC_RELAXED); }
+    bool setStreamGap(int microseconds)
+    {
+        const bool good = microseconds >= 0 && microseconds <= static_cast<int>(GEMDevice::kLongestGap);
+        if (good) {
+            __atomic_store_n(&_streamGap, static_cast<uint32_t>(microseconds), __ATOMIC_RELAXED);
+        }
+        return good;
+    }
+    /// Since the driver's start, for measurements: only the work loop writes them, and a reader may see one a moment before another.
+    struct Counts {
+        uint64_t passes, idlePasses;                    ///< Turns of the work loop at the GEM, and those that found nothing received, though perhaps packets that had gone out
+        uint64_t received, sent, noBuffer, overruns;    ///< Packets; lost as the ring was full, and as the GEM had no room or the bus was slow
+        uint64_t longGap;                               ///< Microseconds with the gap for a stream
+        uint64_t fulls, busyTimes, busyFor;             ///< How often the ring for sending was full and the GEM began to be busy, and microseconds that it was
+    };
+    Counts counts() const
+    {
+        const auto now = [](const uint64_t &count) { return __atomic_load_n(&count, __ATOMIC_RELAXED); };
+        return { now(_counts.passes), now(_counts.idlePasses), now(_counts.received), now(_counts.sent), now(_counts.noBuffer), now(_counts.overruns),
+            now(_counts.longGap), now(_counts.fulls), now(_counts.busyTimes), now(_counts.busyFor) };
+    }
+
 private:
+    static void count(uint64_t &counter, uint64_t more) { __atomic_store_n(&counter, counter + more, __ATOMIC_RELAXED); }
 
     GEMDevice _gem;
     DeviceRegisters _settings;                          ///< RP1's block beside the GEM, ETH_CFG
@@ -180,6 +211,10 @@ private:
     uint32_t _wantedOptions = 0;                        ///< From the sysctl, for the next enable()
     uint32_t _queue = 48;                               ///< Or from the sysctl. Short answers wait behind so many packets; with 64 a stream alone is no faster
     uint32_t _wantedGap = GEMDevice::kUsualGap;         ///< The same; timerFired() hands it to the GEM
+    uint32_t _streamGap = 0;                            ///< net.rp1eth.streamgap, microseconds; see streamGap()
+    GEM::Stream _stream;
+    bool _sparing = false;                              ///< net.rp1eth.sparing; see sparing()
+    Counts _counts { };
     int32_t _energyAsReset = -1;                        ///< What the PHY offered of EEE after its reset, to offer it again
     bool _sysctl = false;                               ///< net.rp1eth is ours, and goes with us
 
@@ -206,6 +241,8 @@ private:
     enum class Pause { none, full, turn };
     Pause _pause = Pause::none;
     bool _watching = false;                             ///< _watch is set
+    bool _waited = false;                               ///< Something waited in the ring when _watch was set
+    uint64_t _busyFrom = 0;                             ///< Microseconds: what of a busy time is in _counts already
     uint32_t _watchedFor = 0, _sent = 0, _sentBefore = 0;   ///< ms; packets that the GEM is done with, now and when _watch was set
     uint32_t _standstills = 0, _standstillsTold = 0;    ///< The property Standstills: how often packets waited and none went out for a whole millisecond
 };

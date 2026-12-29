@@ -30,12 +30,35 @@ On a Raspberry Pi 5 with macOS 26.5. Each driver's page says how it was measured
 | | |
 |---|---|
 | USB, an SSD at 5 Gbit/s | 283 to 286 MB/s written, 285 to 287 read, every byte compared; with `RP1XHCI` 1.4.0. Not measured again since: 1.5.0 gives the controller the same settings |
-| Ethernet, 1 Gbit/s | 117 MB/s in and out, 116 to 117 each way at once, no damaged packet. Receiving takes 85 to 100 % of one of the four cores, sending about 50 %; with `RP1Ethernet` 1.7.0 |
+| Ethernet, 1 Gbit/s | 117 MB/s in and out, 116 to 117 each way at once, no damaged packet; with `RP1Ethernet` 1.7.0. What 1.8.1 changes is below |
 | The fan | 2100 to 2300 rpm at rest and 3500 to 3800 at 50 degrees, on two boards. It is made to go to full speed by itself when a reading is wrong, when it does not turn, and when macOS halts or panics. On a Pi only the halt and a fan that stood still have been seen, with an earlier version; the rest only in QEMU |
 
 **New in `RP1XHCI` 1.5.0:** the part that takes the USB controllers over from the firmware is written anew, with tests of its own. On a Pi it has started with a USB network adapter and a USB serial adapter; keyboard, mouse and disks were tried with this version only in QEMU. See [RP1XHCI](Documents/RP1XHCI.md).
 
 **Mended with `RP1XHCI` 1.4.2:** up to 1.4.1 a program that reads a few bytes directly from a USB device could get old bytes instead, without an error, if something beside them in memory was written at that moment. Whoever has an earlier version should update; see [RP1XHCI](Documents/RP1XHCI.md).
+
+**New in `RP1Ethernet` 1.8.1: less work for the processor, at a price.** While much is under way the driver takes fewer interrupts. A full stream is as fast as before, 117.7 MB/s in and 117.6 out, and costs much less; some other uses get slower:
+
+| | Before | Now |
+|---|---|---|
+| Processor work while receiving at full speed, in % of one of the four cores | 123 | 53 |
+| The same while sending at full speed | 76 | 65 |
+| Reading 32 KB, then the next 32 KB | 71.6 MB/s | 69.7 MB/s, 2 to 3 % less |
+| Eight programs that ask at once, answers a second | 37,900 | 37,200, which may be chance |
+| One that asks beside a full stream: half of its answers come within | 0.19 ms | 0.21 ms |
+| Short bursts: 999 of 1000 answers come within | 0.8 ms | 1.4 ms |
+
+Measured on a Pi with a development kernel on two days, both ways alternating within one start. How much the rounds differ is on the driver's page.
+
+This is on by default. To switch it off at once, until the next start:
+
+```sh
+sudo sysctl -w net.rp1eth.sparing=0 net.rp1eth.streamgap=0
+```
+
+The boot argument `rp1eth=4` keeps it off. Whoever has another `rp1eth=<sum>` already gets it only by adding 48. [More on this](Documents/RP1Ethernet.md#fewer-interrupts-in-a-stream).
+
+**Mended with `RP1Ethernet` 1.8.1:** up to 1.7.1 a received packet could, rarely, have waited until the next one came, or for a second or two at most. This was found by reading the code, and never seen.
 
 **Mended with `RP1Ethernet` 1.7.0:** up to 1.6.1 the last packets of a burst could stay on the Pi until something else was sent, so a transfer over Ethernet sometimes ended up to 0.3 seconds late; no data was lost. With 1.7.0 short answers beside a full stream come a quarter sooner: see [the end of a burst](Documents/RP1Ethernet.md#the-end-of-a-burst).
 

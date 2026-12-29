@@ -1,12 +1,12 @@
 # RP1Ethernet
 
-The network connector of the Raspberry Pi 5 for macOS: an IOKit driver in C++ for the Cadence GEM in RP1, the board's I/O chip, with the BCM54213PE PHY. Version 1.7.1. The numbers from a Pi, below, are of 1.7.0 where they do not say otherwise.
+The network connector of the Raspberry Pi 5 for macOS: an IOKit driver in C++ for the Cadence GEM in RP1, the board's I/O chip, with the BCM54213PE PHY. Version 1.8.1. The numbers from a Pi, below, are of 1.7.0 where they do not say otherwise.
 
 It needs [RP1](RP1.md), which publishes the nub it runs on. The node is `DeviceTree/ethernet-rp1.dtsi`; the board's address has to be filled in as `local-mac-address`, as the driver refuses one of zeros.
 
 ## What works
 
-This version has started once on a Pi 5, with the link at 1000 Mbit/s and in use; its speed was not measured. 1.7.0 has run at 1000 Mbit/s on one board, in one start, for 18 minutes when this was written, seven of them full of the measurements below. 1.6.1, which differs only in how it sends, has run on two boards for three hours and more, mostly idle. The other lines of that column are from earlier versions, whose parts for the GEM and the PHY were others.
+This version has run on one Pi 5, in one start, for half an hour when this was written, at 1000 Mbit/s, 15 minutes of them full of measurements: every stream came whole, and no packet was lost for want of room. What was measured is under "Fewer interrupts in a stream". 1.7.0 has run at 1000 Mbit/s on one board, in one start, for 18 minutes when this was written, seven of them full of the measurements below. 1.6.1, which differs only in how it sends, has run on two boards for three hours and more, mostly idle. The other lines of that column are from earlier versions, whose parts for the GEM and the PHY were others.
 
 | | On a Pi | In QEMU |
 |---|---|---|
@@ -22,7 +22,7 @@ This version has started once on a Pi 5, with the link at 1000 Mbit/s and in use
 
 ## How fast it is
 
-Measured on a Pi 5 with 1.7.0 at 1 Gbit/s, in one start, two rounds, 8 s for each stream; the other end was a computer with Linux on the same switch. 1000 Mbit/s carry 117.6 MB/s of TCP at most. Every byte was compared, and no packet came damaged. Beside it 1.6.1, on the same Pi a quarter of an hour earlier.
+Measured on a Pi 5 with 1.7.0 at 1 Gbit/s, in one start, two rounds, 8 s for each stream; the other end was a computer with Linux on the same switch. 1000 Mbit/s carry 117.7 MB/s of TCP at most. Every byte was compared, and no packet came damaged. Beside it 1.6.1, on the same Pi a quarter of an hour earlier.
 
 | | 1.7.0 | 1.6.1 |
 |---|---|---|
@@ -88,9 +88,47 @@ Measured with an earlier version on a Pi 5 at 1 Gbit/s, two rounds of each value
 | Short questions: half answered within, ms | 0.6, 1.2 | 0.6, 0.7 | 1.4, 1.6 | 1.7, 1.0 |
 | `ping`, mean, ms | 2.0, 11.4 | 2.0, 1.8 | 2.0, 2.0 | 1.9, 2.3 |
 
-50 is a middle way and not the best at everything: a third less work than without a gap, for answers that come about a millisecond later when many are asked for. For many short questions 20 may suit better, for long transfers 100. In three of the eight rounds with both directions at once what the Pi sent nearly stood still; each time the other end's card had put its answers into its second queue, as below.
+50 is a middle way and not the best at everything: a third less work than without a gap, for answers that come about a millisecond later when many are asked for. For many short questions 20 may suit better, for long transfers 100; since 1.8.1 the driver itself takes 200 while a stream comes in, see below. In three of the eight rounds with both directions at once what the Pi sent nearly stood still; each time the other end's card had put its answers into its second queue, as below.
 
 **If one direction nearly stands still when both run,** look at the other end first. With a Realtek r8126 card under Linux, which has two send queues, outgoing data dropped to a few MB/s in 12 of 36 rounds: each time that card had its own stream in its first queue and the answers in its second. With both in one queue, or the other way round, all was well. `ls /sys/class/net/<interface>/queues` shows how many a card has.
+
+### Fewer interrupts in a stream
+
+Since 1.8.1 the driver takes fewer interrupts while much is under way, and the processor has less to do for the same packets. Measured on a Pi 5 with a development kernel of macOS 26.5 on two days, in one start each, the first with 1.8.0 and the second with 1.8.1, which differ only in what is on by default. The three settings alternated within each start; the other end was a computer with a Realtek r8126 card under Linux. Every round of both days is in here.
+
+Work is all the time that the processors were not idle, in per cent of one core, other programs included. So it is more than in the table above, which counts only work in the kernel, in another start: the columns here belong together, and not with that one. The middle of all rounds, and in brackets the lowest and the highest:
+
+| | Neither | `sparing` | `sparing` and `streamgap`, the default |
+|---|---|---|---|
+| Stream in at 117.7 MB/s: work; eight rounds | 123 (111 to 142) | 90 (80 to 154) | 53 (49 to 144) |
+| Its interrupts a second | 29,300 | 16,000 | 4,800 |
+| Stream out at 117.6 MB/s: work; eight rounds | 76 (73 to 81) | 65 (59 to 74) | not measured; `streamgap` acts only on what comes in |
+
+In one round of `sparing` and one of both another program was busy as well; it is not known which. Without these two the highest are 91 and 55.
+
+The mean of all rounds:
+
+| | Neither | `sparing` | Both |
+|---|---|---|---|
+| Reading 32 KB, then the next 32 KB, MB/s; 44 rounds | 71.6 | 70.4 | 69.7 |
+| Reading 64 KB, then the next, MB/s; four rounds | 87.7 | 88.9 | 87.5 |
+| Eight that ask at once, answers a second; four rounds | 37,900 | 36,600 | 37,200 |
+| One that asks, beside a stream in: middle of the quick connections, ms | 0.19 | 0.23 | 0.21 |
+| One that asks alone, answers a second; four rounds | 4,880 | not measured | 4,950 |
+| Short bursts: 99 of 100 answered within, ms | 0.42 | 0.47 | 0.44 |
+| Short bursts: 999 of 1000 answered within, ms; four rounds, two for both | 0.84 (0.54 to 1.25) | 1.41 | 1.43 |
+
+It is not free:
+- **Whoever reads 32 KB after 32 KB gets 2 to 3 % less:** in five of the six runs 1.6 to 3.0 %; in the first, of only two rounds, 7 %.
+- **The slowest one in a thousand answers to short bursts takes 1.4 ms** and not 0.5 to 1.3.
+- **One that asks beside a stream in waits some 0.02 ms longer** for half of its answers.
+- Eight that ask at once got 2 % fewer answers. The rounds of one setting differ by more, so this may be chance.
+
+No packet was lost for want of room with any setting.
+
+If something over the network has got slower with 1.8.1, or stalls, try without both: `sudo sysctl -w net.rp1eth.sparing=0 net.rp1eth.streamgap=0` works at once and until the next start; the boot argument `rp1eth=4` keeps them off. With both off the driver takes its interrupts as 1.7.1 did.
+
+**If a connection stands still beside a stream that comes in, or its answers take 2 to 3 ms and not 0.4,** look at the other end first. That Realtek card has two send queues, and which one a connection gets is chance. With the stream in its first queue about three connections in ten had no answer for a quarter of a second or more, with all three settings alike and also with Linux's own driver on the same Pi; with the stream in the second queue none of 768 did.
 
 ## Choosing a speed
 
@@ -109,9 +147,11 @@ sudo ifconfig en0 media autoselect                          # back
 
 | What | How | Default |
 |---|---|---|
-| Sum of the options below | boot argument `rp1eth=<sum>`; or `sudo sysctl -w net.rp1eth.options=<sum>`, then `ifconfig <interface> down` and `up` | 4 |
+| Sum of the options below | boot argument `rp1eth=<sum>`; or `sudo sysctl -w net.rp1eth.options=<sum>`, then `ifconfig <interface> down` and `up`. The boot argument also takes 16 for `sparing` and 32 for `streamgap`; if it is there, what it does not name is off. **So whoever has `rp1eth=<sum>` already gets neither of the two before adding 48** | 4; without a boot argument 4 + 16 + 32 = 52 |
 | Packets that may wait in the send ring | `sudo sysctl -w net.rp1eth.queue=<8 to 511>`, at once | 48 |
 | Least time between two interrupts for received packets | `sudo sysctl -w net.rp1eth.gap=<0 to 200>` microseconds, within a second | 50 |
+| The same while a stream comes in, if that is longer | `sudo sysctl -w net.rp1eth.streamgap=<0 to 200>` microseconds, at once; or 32 in the sum of the boot argument `rp1eth` for 200 | 200; 0: no difference |
+| Fewer interrupts while many packets go out: 0 or 1 | `sudo sysctl -w net.rp1eth.sparing=1`, at once; or 16 in the sum of the boot argument `rp1eth` | 1 |
 | How much the driver prints | boot argument `log-rp1eth=<1 to 3>`, or `pilog=` for all drivers | 2 |
 
 | Option | What | On a Pi |
@@ -120,6 +160,10 @@ sudo ifconfig en0 media autoselect                          # back
 | 2 | The GEM makes the checksums of sent TCP and UDP packets | no visible gain |
 | 4 | Receive buffers in cached memory, refreshed once for each packet | faster |
 | 8 | Energy Efficient Ethernet is not offered | not told apart: the switch did not offer it |
+
+With `streamgap` the time between two interrupts gets longer while the wire is nearly full with what comes in, from 110 MB a second on until below 90. These count whole packets with their headers; of TCP's data, as in the tables, it is 105 and 86. With less it could be a program that asks for one block after the other, or for many short answers, and each would come later. Above 400,000 packets a second, or for a second after the receive ring was full, it stays short.
+
+With `sparing` the driver is not interrupted for packets that have gone out while there are eight or more of them in a millisecond, as in a stream either way: it takes them back when something comes in, or after a millisecond. Only when the send ring is full does it want to be told, after 100 us instead of 40. A start that the GEM misses at the end of a burst is repeated after a millisecond at most, and not after 40 us. What it saves and costs: "Fewer interrupts in a stream", above. `sysctl net.rp1eth.counts` shows what the driver did since its start, `busyms` for how many milliseconds it kept quiet, `longms` for how many it had the longer gap.
 
 A longer send queue makes incoming data slower when both directions run: the acknowledgements for it wait behind what is sent. With an earlier version and 511 waiting packets some rounds came in at 32 to 80 MB/s, with 32 to 128 at 103 to 113.
 
@@ -137,7 +181,7 @@ The port counts as built in, as on a Mac: it is `en0` on a new system, also with
 
 - **Memory:** the rings, 512 entries each way, and one 2 KiB buffer for each entry. PCIe is not cache coherent on this board, and each packet is copied once.
 - **The end of a burst:** the start of the sender is written again while packets wait, and a timer looks after a millisecond; see above.
-- **Interrupt:** RP1's line 6, a level. Each interrupt does one round of work and comes again if something is left. The usual events are cleared first and unseen, as they only say that the rings are worth a look; one read over PCIe then makes sure that this has arrived, and shows what is rare.
+- **Interrupt:** RP1's line 6, a level. Each interrupt does one round of work and comes again if something is left. The usual events are cleared first and unseen, as they only say that the rings are worth a look; one read over PCIe then makes sure that this has arrived, and shows what is rare. A barrier keeps the processor from looking at the rings before that read has come back; up to 1.7.1 it was missing, and a packet that came in just then could have waited for the next one, or a second or two. That was found by reading, and never seen.
 - **Sending:** the kernel keeps the packets and one thread fetches them through `outputStart()` of IONetworkingFamily, so a full ring makes TCP wait and throws nothing away. Apple's public headers do not name this way; `PullModel.hpp` declares it, as read in macOS 26.5's own family.
 - **Once a second** the driver looks whether all is well:
   - After a second without an interrupt it does the interrupt's work and acknowledges it once more. RP1 sends no other before that, so a single lost one would leave the port deaf.
@@ -196,7 +240,7 @@ Most of the others macOS counted as dropped at the program's full buffer; about 
 | Bursts of 16 | SAMA7G5, 68.6.3.5; *RP1 Peripherals*: no more than 16 beats |
 | Pipeline 8 and 8, and that a write counts until its answer | The compiled device tree that the Pi 5's firmware hands to a kernel (`bcm2712-rpi-5-b.dtb`); the bits: SAMA7G5, 68.8.20 |
 | Management clock divided by 128 | *RP1 Peripherals* 2.5.2: typically 200 MHz. 96 would be allowed up to 240 MHz; the margin is our choice |
-| Interrupts for received packets 50 us apart, for sent ones 40 | Our choice; the first after a measurement, see "The time between two interrupts". The unit of 800 ns: SAMA7G5, 68.8.21; on a Pi 5 the settings 100 and 200 us were 98.4 us apart |
+| Interrupts for received packets 50 us apart, for sent ones 40, or 100 with `sparing` | Our choice; the first after a measurement, see "The time between two interrupts". The unit of 800 ns: SAMA7G5, 68.8.21; on a Pi 5 the settings 100 and 200 us were 98.4 us apart |
 | 512 entries each way, one of them always ours; buffers of 2048 bytes; up to 16 packets between two barriers | The entry as an end for reading ahead: SAMA7G5, 68.7.1.2. The numbers are our choice |
 | 2 ms until the sender has halted, 100 us after all is off, 1 ms for an access to the PHY | Our choice: the longest packet takes 1.3 ms at 10 Mbit/s, an access 41 us |
 | A start while the sender is active does nothing, and it stops at an empty entry | SAMA7G5, 68.6.3.4. That it reads ahead and so misses a start: seen on a Pi 5. Writing the start again and the millisecond are our choice |

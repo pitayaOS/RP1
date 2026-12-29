@@ -3,6 +3,7 @@
 
 #include "Model.hpp"
 #include "GEM.hpp"
+#include <tuple>
 
 using Device = GEM::Device<Registers, Platform>;
 
@@ -67,8 +68,8 @@ struct Rig {
             return true;
         });
         total.received += r.received; total.receivedBytes += r.receivedBytes; total.receiveErrors += r.receiveErrors; total.noMemory += r.noMemory;
-        if (!m.clearsOnRead && !m.dead) { m.read(0x30); CHECK(!(m.isr & m.mask)); }              // no event that nobody asked for holds the line
-        total.overruns += r.overruns; total.sent += r.sent; total.sendErrors += r.sendErrors;
+        if (!m.clearsOnRead && !m.dead) { m.read(0x30); CHECK(!(m.isr & m.mask & ~0x80u)); }     // no event that nobody asked for holds the line, but one of a sent packet may until the next call
+        total.overruns += r.noBuffer + r.overruns; total.sent += r.sent; total.sendErrors += r.sendErrors;
         return r;
     }
     // As the interrupt would: only while the line is up. This is what shows a forgotten packet.
@@ -262,13 +263,126 @@ static void sending()
         CHECK(services <= 330); }
 }
 
+// Many packets go out: quiet about them, but not to somebody who waits for room. What happens while an event is masked is forgotten here.
+static void busy()
+{
+    for (uint32_t seed = 1; seed <= 24; ++seed) {                   // as the driver: a look each millisecond, busy or not as it likes, and nobody sends while the ring is full
+        Rig t(seed); t.m.whenDry = Model::Dry(seed % 3); t.m.atOnce = seed & 1 ? 1 : 4; t.m.stepsPerAccess = int(seed % 3); t.m.readsAhead = 20;
+        t.d.setMost(seed & 2 ? 48 : 8);
+        double due = 0; bool waits = false; uint32_t room = 0, none = 0;
+        const auto look = [&] { t.service(); t.d.setBusy(t.m.chance(5) != 0); due = t.m.now + 1000; };
+        for (uint32_t i = 0; i < 6000; ++i) {
+            if (waits && t.d.halfEmpty()) waits = false;
+            for (uint32_t n = waits || t.m.chance(3) ? 0 : t.m.chance(60); n; --n) {
+                if (t.d.full()) { GEM::Report r; const bool now = t.d.roomAfterAll(r); t.total.sent += r.sent; t.total.sendErrors += r.sendErrors; ++(now ? room : none); if (!now) { waits = true; break; } }
+                CHECK(t.give(60 + t.m.chance(1400)));
+            }
+            if (!t.m.chance(4)) t.inject(60 + t.m.chance(1400));
+            for (uint32_t n = t.m.chance(60); n; --n) { t.m.step(); t.m.now += 0.3; }
+            if (t.m.line()) t.service();
+            if (t.m.now >= due) look();
+        }
+        for (int i = 0; i < 40000 && !(t.d.empty() && !t.m.line()); ++i) { t.m.step(); t.m.now += 0.3; if (t.m.line()) t.service(); if (t.m.now >= due) look(); }
+        CHECK(t.d.empty()); t.run();                                // what came in last may still wait for its gap; served only if the line says so
+        CHECK(t.m.sentPackets == t.given && t.total.sent == t.given.size() && !t.total.sendErrors); CHECK(t.delivered == t.expected);
+        CHECK(none > 20); CHECK(room > 0);
+    }
+    for (uint32_t seed = 1; seed <= 200; ++seed) {                  // without the look: whoever waits is woken by the line alone, wherever the packets are when they ask
+        Rig t(seed); t.m.stepsPerAccess = int(seed % 3); t.m.atOnce = seed & 1 ? 1 : 4; t.d.setMost(20); t.d.setBusy(true); t.m.read(0); t.m.whenDry = Model::Dry(seed / 8 % 3);
+        while (!t.d.full()) { t.give(1000); for (uint32_t n = seed & 4 ? t.m.chance(30) : 0; n; --n) { t.m.step(); t.m.now += 0.3; } }
+        for (uint32_t n = seed * 7; n; --n) { t.m.step(); t.m.now += 0.3; }
+        CHECK(!t.m.line());
+        GEM::Report r; if (t.d.roomAfterAll(r)) { CHECK(r.sent > 0); t.total.sent += r.sent; while (!t.d.full()) t.give(1000); if (t.d.roomAfterAll(r)) continue; }
+        for (int n = 0; n < 4000 && !t.d.halfEmpty(); ++n) { t.m.step(); t.m.now += 0.3; if (t.m.line()) t.service(); }
+        CHECK(t.d.halfEmpty()); t.m.read(0); CHECK(t.m.mask & 0x80);     // and quiet again
+    }
+    for (uint32_t seed = 1; seed <= 50; ++seed) {                   // it gets busy while somebody waits
+        Rig t(seed); t.m.stepsPerAccess = 0; t.d.setMost(20); while (!t.d.full()) t.give(1000);
+        GEM::Report r; CHECK(!t.d.roomAfterAll(r));
+        const uint32_t gone = seed % 10;                            // so many are out by then, and taken back
+        while (r.sent < gone) { t.m.step(); t.m.now += 0.3; t.d.reap(r); }
+        t.service(); if (t.d.halfEmpty()) continue;
+        t.d.setBusy(true); t.m.read(0);
+        for (int n = 0; n < 4000 && !t.d.halfEmpty(); ++n) { t.m.step(); t.m.now += 0.3; if (t.m.line()) t.service(); }
+        CHECK(t.d.halfEmpty());
+    }
+    { // Busy, stopped, started, busy: quiet again.
+        Rig t; t.d.setBusy(true); t.d.stop(); t.d.start(); t.d.setBusy(true); t.give(60); for (int n = 0; n < 4000; ++n) { t.m.step(); t.m.now += 0.3; CHECK(!t.m.line()); } }
+    { // A stream out, and answers to a stream in: how many calls it takes, busy and not. Room comes in time: the wire never waits for long.
+        for (bool answers : { false, true }) {
+            uint32_t calls[2] = {}; size_t left[2] = {};
+            for (bool on : { false, true }) {
+                Rig t(3); t.m.stepsPerAccess = 0; t.m.atOnce = 4; t.d.setMost(48); t.d.setBusy(on); double due = 1000; bool waits = false; const double end = 100000;
+                for (uint32_t i = 0; t.m.now < end; ++i) {
+                    if (waits && t.d.halfEmpty()) waits = false;
+                    if (answers) { if (i % 180 == 0) t.give(60); }
+                    else while (!waits) { if (t.d.full()) { GEM::Report r; if (!t.d.roomAfterAll(r)) waits = true; } else t.give(1500); }
+                    t.m.step(); t.m.now += answers ? 0.3 : 1.31;        // a packet of 1500 bytes takes some 9.4 steps, and 12.3 us at 1000 Mbit/s
+                    if (t.m.line()) { t.service(); ++calls[on]; }
+                    if (t.m.now >= due) { t.service(); t.d.setBusy(on); ++calls[on]; due = t.m.now + 1000; }
+                }
+                left[on] = t.m.sentPackets.size();
+            }
+            printf("busy, %s: %u calls became %u, %zu packets %zu\n", answers ? "answers" : "a stream out", calls[0], calls[1], left[0], left[1]);
+            CHECK(calls[1] * 10 < calls[0] * (answers ? 1 : 6)); CHECK(left[1] * 100 >= left[0] * 99);
+        }
+    }
+    { // How long the ring lasts depends on the packets' length, and the sender needs some time from the interrupt to the first new packet. Does the wire stand idle at a length in between?
+        for (double delay : { 5.0, 15.0 }) {
+            double worst = 2; uint32_t at = 0;
+            for (uint32_t length = 300; length <= 1500; length += length < 700 ? 20 : 200) {
+                size_t left[2] = {};
+                for (bool on : { false, true }) {
+                    Rig t(5); t.m.stepsPerAccess = 0; t.m.atOnce = 4; t.d.setMost(48); t.d.setBusy(on); double due = 1000, ready = 0; bool waits = false;
+                    const double step = (length + 24) * 8 / 1000. / 9.4;            // us; the model takes some 9.4 steps for a packet of any length
+                    while (t.m.now < 40000) {
+                        if (waits && t.d.halfEmpty()) { waits = false; ready = t.m.now + delay; }
+                        while (!waits && t.m.now >= ready) { if (t.d.full()) { GEM::Report r; if (!t.d.roomAfterAll(r)) waits = true; } else t.give(length); }
+                        t.m.step(); t.m.now += step;
+                        if (t.m.line()) t.service();
+                        if (t.m.now >= due) { t.service(); t.d.setBusy(on); due = t.m.now + 1000; }
+                    }
+                    left[on] = t.m.sentPackets.size();
+                }
+                const double share = double(left[1]) / double(left[0]);
+                if (share < worst) { worst = share; at = length; }
+            }
+            printf("busy, a stream out whose sender needs %.0f us to go on: at worst %.3f of the packets, at %u bytes\n", delay, worst, at);
+            CHECK(worst > 0.9);
+        }
+    }
+    { Rig t; t.d.setBusy(true); t.m.read(0); t.m.raise(1u << 11); CHECK(t.service().fatal); CHECK(t.d.running() && !t.d.busy()); t.m.read(0); CHECK((t.m.r[0x5c] >> 16 & 0xff) == 50); }     // an error, and a new start
+    { Rig t; t.d.setBusy(true); t.m.read(0); CHECK((t.m.r[0x5c] >> 16 & 0xff) == 125); t.d.stop(); t.d.start(); t.m.read(0); CHECK(!t.d.busy() && (t.m.r[0x5c] >> 16 & 0xff) == 50);
+      t.give(60); for (int n = 0; n < 4000 && !t.m.line(); ++n) { t.m.step(); t.m.now += 0.3; } CHECK(t.m.line()); }
+}
+
+// A stream comes in, or many small packets do.
+static void streams()
+{
+    const auto windows = [](GEM::Stream &s, uint64_t &now, uint32_t ms, double rate, uint32_t bytes, uint32_t gap) {
+        uint32_t seen = 0; double owed = 0;
+        for (const uint64_t end = now + ms * 1000; now < end;) { now += gap; owed += rate * gap / 1e6; const uint32_t n = uint32_t(owed); owed -= n; seen += s.look(now, n, n * bytes) && s.runs(); }
+        return seen; };
+    for (uint32_t gap : { 50u, 200u, 3000u }) {
+        for (auto [rate, bytes, stream] : { std::tuple{ 81000., 1514u, true }, { 74000., 1514u, true }, { 71000., 1514u, false }, { 40000., 1514u, false }, { 8100., 1514u, false }, { 31000., 130u, false }, { 390000., 290u, true }, { 420000., 290u, false }, { 1488000., 60u, false }, { 0., 0u, false } }) {
+            GEM::Stream s; uint64_t now = 1000000; s.look(now, 0, 0); const uint32_t seen = windows(s, now, 600, rate, bytes, gap); CHECK(stream ? seen >= 48 : seen == 0);
+        }
+        GEM::Stream s; uint64_t now = 1; windows(s, now, 30, 81000, 1514, gap); CHECK(s.runs()); CHECK(windows(s, now, 300, 62000, 1514, gap) >= 22); windows(s, now, 30, 57000, 1514, gap); CHECK(!s.runs());
+        CHECK(windows(s, now, 300, 62000, 1514, gap) == 0);
+        windows(s, now, 30, 81000, 1514, gap); CHECK(s.runs()); s.look(now, 5, 5000, 2); CHECK(!s.runs()); CHECK(windows(s, now, 980, 81000, 1514, gap) == 0); CHECK(windows(s, now, 100, 81000, 1514, gap) >= 5);
+    }
+    GEM::Stream s; CHECK(s.look(20000, 0, 0) == 20000); CHECK(s.look(29999, 1000, 1200000) == 0 && !s.runs()); CHECK(s.look(30000, 0, 0) == 10000 && s.runs()); CHECK(s.look(40000, 0, 0) == 10000 && !s.runs());
+    CHECK(s.look(9000000000, 1, 1514) == 1000000 && !s.runs()); CHECK(s.look(9000005000, 0, 0, 1) == 0); CHECK(s.look(9000010000, 900, 1300000) == 10000 && !s.runs());
+}
+
 // What it costs: reads over PCIe for an interrupt, barriers for a packet.
 static void costs()
 {
+    { Rig t; t.m.read(0); const uint32_t before = t.m.barriers; t.service(); CHECK(t.m.barriers == before + 1); }     // nothing there: the look at the ring still comes after the read
     for (bool clears : { false, true }) { Rig t; t.m.clearsOnRead = clears; t.m.stepsPerAccess = 0; t.m.read(0);
       for (int i = 0; i < 100; ++i) { t.inject(100); t.m.settle(); CHECK(t.m.line()); const uint32_t before = t.m.reads; t.d.service([](const uint8_t *, uint32_t, GEM::Checked) { return true; }); CHECK(t.m.reads == before + 1); t.m.read(0); CHECK(!t.m.line()); } }
     { Rig t; t.m.stepsPerAccess = 0; t.m.read(0);                      // 160 packets at once
-      for (int i = 0; i < 160; ++i) { t.inject(100); for (int n = 0; n < 200; ++n) t.m.step(); } const uint32_t before = t.m.barriers; t.service(); CHECK(t.delivered.size() == 160); CHECK(t.m.barriers - before == 20); }
+      for (int i = 0; i < 160; ++i) { t.inject(100); for (int n = 0; n < 200; ++n) t.m.step(); } const uint32_t before = t.m.barriers; t.service(); CHECK(t.delivered.size() == 160); CHECK(t.m.barriers - before == 21); }
     { Rig t; uint32_t services = 0; t.m.read(0);                       // sends without a pause
       uint32_t reads = 0;
       for (int i = 0; i < 20000; ++i) { if (t.d.halfEmpty()) while (t.give(1000)) {} t.m.step(); t.m.now += 1; if (t.m.line()) { const uint32_t before = t.m.reads; const auto r = t.d.service([](const uint8_t *, uint32_t, GEM::Checked) { return true; }); CHECK(!r.sendErrors); reads += t.m.reads - before; ++services; } }
@@ -429,7 +543,7 @@ static void settings()
 // The groups share nothing, so check.sh runs them side by side: without an argument all, with a number that one, with "count" how many there are.
 int main(int count, char **arguments)
 {
-    void (*const groups[])() = { takingOver, management, receiving, sending, bothWays, stoppingAndStarting, breaking, settings, costs };
+    void (*const groups[])() = { takingOver, management, receiving, sending, bothWays, stoppingAndStarting, breaking, settings, costs, busy, streams };
     const int all = int(sizeof groups / sizeof *groups);
     if (count > 1 && !strcmp(arguments[1], "count")) return printf("%d\n", all), 0;
     const int only = count > 1 ? atoi(arguments[1]) : -1;

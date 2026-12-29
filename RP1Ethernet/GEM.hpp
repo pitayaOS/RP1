@@ -27,9 +27,40 @@ struct Options { bool checkReceived = false, makeChecksums = false, cachedBuffer
 struct Area { uint8_t *bytes = nullptr; uint64_t bus = 0; };
 
 struct Report {
-    uint32_t received = 0, receivedBytes = 0, receiveErrors = 0, noMemory = 0, overruns = 0, sent = 0, sendErrors = 0;
+    uint32_t received = 0, receivedBytes = 0, receiveErrors = 0, noMemory = 0, noBuffer = 0, overruns = 0, sent = 0, sendErrors = 0;
     uint32_t fatal = 0;
     bool gone = false;
+};
+
+// Does a stream come in? Asked after each pass, with what that one found. Only a nearly full wire counts: whoever asks for one block after the other, or for many
+// short answers, would wait longer for each with a longer gap. And not too many packets, as the smallest ones at full speed fill the receive ring in a third of a
+// millisecond. That is a mean, and no help against a single burst; but once the ring was full there is no stream for a second.
+class Stream {
+public:
+    static constexpr uint32_t kWindow = 10'000;                 // microseconds
+    static constexpr uint32_t kBegins = 1'100'000, kEnds = 900'000, kMostPackets = 4'000;   // bytes and packets in that time; 1000 Mbit/s bring 1,230,000 and 810
+    static constexpr uint32_t kRest = 1'000'000;                // microseconds without a stream after the ring was full
+
+    // The time in microseconds since the last answer that counted, if this one does; 0: too early to tell. `lost`: packets for which the ring had no room
+    uint32_t look(uint64_t now, uint32_t packets, uint32_t bytes, uint32_t lost = 0)
+    {
+        m_packets += packets;
+        m_bytes += bytes;
+        const uint64_t passed = now - m_since;
+        if (lost)
+            m_restsUntil = now + kRest;
+        if (passed < kWindow && !(lost && m_runs))
+            return 0;
+        m_runs = now >= m_restsUntil && m_bytes * kWindow / passed >= (m_runs ? kEnds : kBegins) && m_packets * kWindow / passed <= kMostPackets;
+        m_since = now;
+        m_packets = m_bytes = 0;
+        return passed < 1'000'000 ? uint32_t(passed) : 1'000'000;
+    }
+    bool runs() const { return m_runs; }
+
+private:
+    uint64_t m_since = 0, m_packets = 0, m_bytes = 0, m_restsUntil = 0;
+    bool m_runs = false;
 };
 
 namespace Detail {
@@ -66,7 +97,7 @@ enum : uint32_t { kSendLast = 1u << 15, kSendWrap = 1u << 30, kSendUsed = 1u << 
 constexpr uint32_t kDead = ~0u;                                                 // what a dead PCIe link reads
 constexpr uint32_t kSlots = 512, kBufferSize = 2048, kDescriptorSize = 16, kLongestPacket = 1518;
 constexpr uint32_t kBatch = 16;                                                 // receive descriptors that share their barriers
-constexpr uint32_t kSendGap = 50;                                               // in units of 800 ns
+constexpr uint32_t kSendGap = 50, kBusySendGap = 125;                           // in units of 800 ns: 40 and 100 us
 
 } // namespace Detail
 
@@ -136,6 +167,8 @@ public:
         if (!quiet() || !m_rings.bytes || !m_receiveBuffers.bytes || !m_sendBuffers.bytes)
             return false;
         m_used = m_options;
+        m_busy = false;
+        m_tellsSent = true;
         layRings();
 
         write(kConfiguration, configuration());
@@ -169,11 +202,35 @@ public:
 
     void stop()
     {
-        m_running = false;
+        m_running = m_busy = false;
         quiet();
     }
 
     bool running() const { return m_running; }
+
+    // While many packets go out, an interrupt for them says nothing that is needed: whoever calls service() now and then takes them back as well. So a busy GEM
+    // tells of them only to somebody who waits for room, and less often. Whoever sets it has to call service() each millisecond, also for a start that was lost.
+    void setBusy(bool busy)
+    {
+        if (!m_running || busy == m_busy)
+            return;
+        m_busy = busy;
+        writeGap();
+        tellSent(!busy || !halfEmpty());                        // whoever found it full still waits then; service() ends that and this together
+    }
+    bool busy() const { return m_busy; }
+
+    // For somebody who found the ring full and will wait. True: there is room after all. False: an interrupt comes when packets have gone out.
+    bool roomAfterAll(Report &report)
+    {
+        if (!m_running || m_tellsSent)
+            return !full();
+        tellSent(true);
+        (void)read(Detail::kEvents);                            // it has arrived, so what goes out from here on is told; what went out before is in the ring
+        m_platform.barrier();                                   // which is looked at only now
+        reap(report);
+        return !full();                                         // if none went out, the last start was seen or one is still on its way, and will be told
+    }
 
     // To be asked now and then. False: it wants a start(), as it did not answer, had too many errors, or was reset and has lost all that start() wrote.
     bool stillRuns()
@@ -213,6 +270,7 @@ public:
             write(kEvents, rare);
             events |= rare;
         }
+        m_platform.barrier();                                   // the rings only after that read: else a packet that comes in between is not seen, and its event is gone
 
         const uint32_t found = receive(report, deliver);
         if (events & kOverrun || found >= kSlots - 1)
@@ -233,6 +291,8 @@ public:
             // last one too, so the start is repeated while any wait. It does nothing where the GEM still sends, and costs no read.
             write(kControl, kRun | kSendStart);
         }
+        if (m_running && m_busy && halfEmpty())
+            tellSent(false);
         return report;
     }
 
@@ -388,7 +448,16 @@ private:
         write(Detail::kAddressLow, uint32_t(a[0]) | uint32_t(a[1]) << 8 | uint32_t(a[2]) << 16 | uint32_t(a[3]) << 24);
         write(Detail::kAddressHigh, uint32_t(a[4]) | uint32_t(a[5]) << 8);
     }
-    void writeGap() const { write(Detail::kModeration, Detail::kSendGap << 16 | m_gap * 10 / 8); }     // units of 800 ns, rounded down
+    void writeGap() const                                       // units of 800 ns, rounded down
+    {
+        write(Detail::kModeration, (m_busy ? Detail::kBusySendGap : Detail::kSendGap) << 16 | m_gap * 10 / 8);
+    }
+    void tellSent(bool on)
+    {
+        if (on != m_tellsSent)
+            write(on ? Detail::kEnable : Detail::kDisable, Detail::kSent);
+        m_tellsSent = on;
+    }
 
     // It does not answer: it stands still until the next start(), and what waits will not go out.
     void giveUp(Report &report)
@@ -397,7 +466,7 @@ private:
         reap(report);
         report.sendErrors += waiting();
         m_tail = m_head;
-        m_running = false;
+        m_running = m_busy = false;
     }
 
     // Afterwards the GEM uses no memory and holds no line. Its management port is on. False: it does not answer.
@@ -529,7 +598,8 @@ private:
             report.gone = true;
             return;
         }
-        report.overruns += noBuffer + (said && !overruns ? 1 : overruns);
+        report.noBuffer += noBuffer;
+        report.overruns += said && !overruns ? 1 : overruns;
     }
 
     bool manage(uint32_t operation, uint32_t which, uint32_t &answer) const
@@ -571,6 +641,7 @@ private:
     uint32_t m_next = 0;                                        // the receive descriptor that is filled next
     uint32_t m_head = 0, m_tail = 0;                            // packets given to the GEM, and taken back, since the start
     uint32_t m_restarts = 0;
+    bool m_busy = false, m_tellsSent = true;                    // many packets go out; the interrupt for them is on
     bool m_running = false, m_promiscuous = false, m_allGroups = false;
 };
 

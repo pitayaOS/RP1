@@ -2,7 +2,8 @@
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
 """read-test.py: what does it cost a program to read a small packet that came through the driver, beside one over loopback? In QEMU, in the same guest, in turns (net/read.c).
-Only the relation counts: QEMU's processor has other costs than a Pi's. Nothing comes in while the program reads, so this is not about what happens under load."""
+Only the relation counts: QEMU's processor has other costs than a Pi's. Nothing comes in while the program reads, so this is not about what happens under load.
+ARGS="<boot arguments>" in the environment: for the guest, as rp1eth=4."""
 import importlib.util
 import os
 import re
@@ -15,7 +16,7 @@ net = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(net)
 
 net.build("read.c")
-booted, files = net.machine(net.OUT + "/read", "", timeout=900)
+booted, files = net.machine(net.OUT + "/read", os.environ.get("ARGS", ""), timeout=900)
 try:
     with booted as m:
         m.wait_for(r"net: done: .*failed|panic\(", 850)

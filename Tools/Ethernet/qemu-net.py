@@ -5,7 +5,7 @@
 
 QEMU has no RP1. A part of the guest's memory stands for it, and net/gem-plugin.cpp, a QEMU plugin, makes a GEM with a PHY, a cable and a host
 out of it. net/init.c is pid 1: it takes 10.0.0.2 and talks to that host; net/Namer.cpp calls the interface en0. The driver is on a nub of RP1. Each run is a boot with the
-boot-arg rp1eth=<options>; `default`: without the boot-arg, where the options are 4. Without arguments: default, 0 and 15. Each boot then switches the options at run time, with the sysctl net.rp1eth.options, and sends again after each.
+boot-arg rp1eth=<options>; `default`: without the boot-arg, where the options are 4, and sparing (16) and streamgap (32) are on; 0 and 15 have both off. Without arguments: default, 0 and 15. Each boot then switches the options at run time, with the sysctl net.rp1eth.options, and sends again after each.
 
 slto_us and tlto_us keep a busy Mac from causing false "spinlock timeout" panics. Not tested this way: what real time, real caches, PCIe and the real PHY do. Needs Tools/build.sh, Homebrew's qemu and glib.
 The plugin is built for a Mac. PLUGIN=<path>: another build of it, as the one for x86-64 Linux, which net/plugin-linux.sh makes: then the machines can run there."""

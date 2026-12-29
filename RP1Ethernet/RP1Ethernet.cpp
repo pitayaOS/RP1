@@ -76,6 +76,50 @@ static int gapHandler SYSCTL_HANDLER_ARGS
     return error;
 }
 
+static int streamGapHandler SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    IOLockLock(gSysctlLock);
+    int value = gDriver != nullptr ? static_cast<int>(gDriver->streamGap()) : 0;
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error == 0 && req->newptr != USER_ADDR_NULL) {
+        error = gDriver != nullptr && gDriver->setStreamGap(value) ? 0 : EINVAL;
+    }
+    IOLockUnlock(gSysctlLock);
+    return error;
+}
+
+static int sparingHandler SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    IOLockLock(gSysctlLock);
+    int value = gDriver != nullptr && gDriver->sparing() ? 1 : 0;
+    int error = sysctl_handle_int(oidp, &value, 0, req);
+    if (error == 0 && req->newptr != USER_ADDR_NULL) {
+        if (gDriver == nullptr || value < 0 || value > 1) {
+            error = EINVAL;
+        } else {
+            gDriver->setSparing(value == 1);
+        }
+    }
+    IOLockUnlock(gSysctlLock);
+    return error;
+}
+
+static int countsHandler SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+    char text[256] = "";
+    IOLockLock(gSysctlLock);
+    if (gDriver != nullptr) {
+        const RP1Ethernet::Counts now = gDriver->counts();
+        snprintf(text, sizeof(text), "passes %llu idle %llu received %llu sent %llu nobuffer %llu overruns %llu fulls %llu busy %llu busyms %llu longms %llu",
+            now.passes, now.idlePasses, now.received, now.sent, now.noBuffer, now.overruns, now.fulls, now.busyTimes, now.busyFor / 1000, now.longGap / 1000);
+    }
+    IOLockUnlock(gSysctlLock);
+    return sysctl_handle_string(oidp, text, sizeof(text), req);
+}
+
 SYSCTL_DECL(_net);
 SYSCTL_NODE(_net, OID_AUTO, rp1eth, CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, "RP1's Ethernet");
 SYSCTL_PROC(_net_rp1eth, OID_AUTO, options, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, optionsHandler, "I",
@@ -84,9 +128,15 @@ SYSCTL_PROC(_net_rp1eth, OID_AUTO, queue, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOC
             "packets that may wait in the ring for the wire, 8 to 511; at once");
 SYSCTL_PROC(_net_rp1eth, OID_AUTO, gap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, gapHandler, "I",
             "microseconds between two interrupts for received packets, 0 to 200; within a second");
+SYSCTL_PROC(_net_rp1eth, OID_AUTO, streamgap, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, streamGapHandler, "I",
+            "the same while a stream comes in, if that is longer, 0 to 200; 0: no difference");
+SYSCTL_PROC(_net_rp1eth, OID_AUTO, sparing, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, nullptr, 0, sparingHandler, "I",
+            "1: while many packets go out, no interrupts for them unless one waits for room; at once");
+SYSCTL_PROC(_net_rp1eth, OID_AUTO, counts, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, countsHandler, "A",
+            "what the work loop did since the driver's start, for measurements");
 
 /// The options without the boot-arg rp1eth
-static constexpr uint32_t kDefaultOptions = 4;
+static constexpr uint32_t kDefaultOptions = 4 | 16 | 32;
 
 // MARK: - Memory
 
@@ -193,6 +243,9 @@ bool RP1Ethernet::start(IOService *provider)
         sysctl_register_oid(&sysctl__net_rp1eth_options);
         sysctl_register_oid(&sysctl__net_rp1eth_queue);
         sysctl_register_oid(&sysctl__net_rp1eth_gap);
+        sysctl_register_oid(&sysctl__net_rp1eth_streamgap);
+        sysctl_register_oid(&sysctl__net_rp1eth_sparing);
+        sysctl_register_oid(&sysctl__net_rp1eth_counts);
     }
     IOLockUnlock(gSysctlLock);
     return true;
@@ -207,6 +260,9 @@ void RP1Ethernet::stop(IOService *provider)
         sysctl_unregister_oid(&sysctl__net_rp1eth_options);     // waits for handlers, which want the lock: so not with it
         sysctl_unregister_oid(&sysctl__net_rp1eth_queue);
         sysctl_unregister_oid(&sysctl__net_rp1eth_gap);
+        sysctl_unregister_oid(&sysctl__net_rp1eth_streamgap);
+        sysctl_unregister_oid(&sysctl__net_rp1eth_sparing);
+        sysctl_unregister_oid(&sysctl__net_rp1eth_counts);
         sysctl_unregister_oid(&sysctl__net_rp1eth);
         IOLockLock(gSysctlLock);
         gRegistered = false;
@@ -253,10 +309,12 @@ void RP1Ethernet::free()
 
 bool RP1Ethernet::prepareHardware(IOService *provider)
 {
-    // Without the boot-arg: cached receive buffers, which helped on the Pi; the rest showed no gain there
+    // Without the boot-arg: cached receive buffers and fewer interrupts, which helped on the Pi; the rest showed no gain there
     if (!PE_parse_boot_argn("rp1eth", &_options, sizeof(_options))) {
         _options = kDefaultOptions;
     }
+    _sparing = (_options & 16) != 0;                    // these two only for the start; at run time net.rp1eth.sparing and .streamgap say it
+    _streamGap = (_options & 32) != 0 ? GEMDevice::kLongestGap : 0;
     _options &= 15;
     _wantedOptions = _options;
     setProperty("Options", _options, 32);
@@ -469,6 +527,16 @@ bool RP1Ethernet::makeRoom()
     return !_gem.full();
 }
 
+/// The ring is full, and outputStart() is about to wait for an interrupt: is it sure to come?
+bool RP1Ethernet::roomAfterAll()
+{
+    GEM::Report report;
+    const bool room = _gem.roomAfterAll(report);
+    account(report);
+    count(_counts.fulls, room ? 0 : 1);
+    return room;
+}
+
 /// The kernel has packets for us. What does not fit into the ring stays in the kernel's queue, which slows the senders down; interruptOccurred() asks for it.
 ///
 /// The family calls this with the work loop's gate closed, and again at once after kIOReturnSuccess as long as the kernel's queue is not empty, also if nothing
@@ -489,7 +557,7 @@ IOReturn RP1Ethernet::outputStart(IONetworkInterface *interface, IOOptionBits)
     _pause = Pause::none;
     _gem.setMost(queue());
     uint32_t sent = 0;
-    while (sent < kMostAtOnce && makeRoom()) {
+    while (sent < kMostAtOnce && (makeRoom() || roomAfterAll())) {
         mbuf_t packet = nullptr;
         if (PullModel::fetch(interface, 1, &packet, nullptr, nullptr, nullptr) != kIOReturnSuccess || packet == nullptr) {
             return kIOReturnNoFrames;
@@ -543,6 +611,7 @@ void RP1Ethernet::interruptOccurred(IOInterruptEventSource *, int)
 void RP1Ethernet::watch(uint32_t milliseconds)
 {
     _watching = true;
+    _waited = !_gem.empty();
     _watchedFor = milliseconds;
     _sentBefore = _sent;
     _watch->setTimeoutMS(milliseconds);
@@ -551,17 +620,24 @@ void RP1Ethernet::watch(uint32_t milliseconds)
 void RP1Ethernet::watchFired(IOTimerEventSource *)
 {
     constexpr uint32_t kLongest = 64;                   // ms, if nothing moves at all, as without a link
+    constexpr uint32_t kMany = 8, kFew = 4;             // in a millisecond. A stream that comes in at 1000 Mbit/s has us send about 18
     _watching = false;
-    if (!_enabled || _gem.empty()) {
+    const uint64_t now = microseconds();
+    count(_counts.busyFor, _gem.busy() ? now - _busyFrom : 0);
+    _busyFrom = now;
+    if (!_enabled || (!_gem.empty() && serve().gone)) {
         return;
     }
-    const uint32_t before = _sentBefore;
-    if (serve().gone || _gem.empty()) {
+    const uint32_t gone = _sent - _sentBefore;
+    const bool busy = sparing() && _watchedFor == 1 && gone >= (_gem.busy() ? kFew : kMany);
+    count(_counts.busyTimes, busy && !_gem.busy() ? 1 : 0);
+    _gem.setBusy(busy);
+    if (_gem.empty() && !_gem.busy()) {
         return;
     }
-    if (_sent != before) {
-        watch(1);
-        return;
+    if (gone != 0 || !_waited) {
+        watch(1);                                       // a busy GEM needs this also with an empty ring: nothing else finds out that it is not busy any more
+        return;                                         // and then what waits now came later than that, and has not stood still
     }
     // Not one packet has gone out in all that time. At 1000 Mbit/s a millisecond is enough for 80 of the longest
     _standstills += _watchedFor == 1 && _linkKnown && _link.megabits == 1000;
@@ -586,7 +662,10 @@ GEM::Report RP1Ethernet::serve()
         _interface->inputPacket(packet, length, IONetworkInterface::kInputOptionQueuePacket);
         return true;
     });
+    count(_counts.passes, 1);
+    count(_counts.idlePasses, report.received + report.receiveErrors + report.noMemory == 0 ? 1 : 0);
     account(report);
+    adaptGap(report);
     if (report.received != 0) {
         _interface->flushInputQueue();
     }
@@ -604,6 +683,29 @@ GEM::Report RP1Ethernet::serve()
     return report;
 }
 
+uint64_t RP1Ethernet::microseconds()
+{
+    uint64_t nanoseconds;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &nanoseconds);
+    return nanoseconds / 1000;
+}
+
+/// The gap between two interrupts that fits what comes in
+void RP1Ethernet::adaptGap(const GEM::Report &report)
+{
+    const bool ran = _stream.runs();
+    const uint32_t passed = _stream.look(microseconds(), report.received + report.receiveErrors + report.noMemory, report.receivedBytes, report.noBuffer);
+    if (passed == 0) {
+        return;
+    }
+    const uint32_t own = gap(), longer = streamGap();
+    count(_counts.longGap, ran && _gem.gap() > own ? passed : 0);
+    const uint32_t wanted = _stream.runs() && longer > own ? longer : own;
+    if (wanted != _gem.gap()) {
+        _gem.setGap(wanted);
+    }
+}
+
 /// For netstat and Activity Monitor. IONetworkStats, which the family wants for this, stays 0: its if_output() takes the difference to what it saw last without a
 /// lock, and when two threads send at once that can be negative: it then adds almost 2^32 packets (36 times in one start
 /// on the Pi). When both see the same old value, it counts packets twice.
@@ -615,6 +717,10 @@ void RP1Ethernet::countOutput(UInt32 packets, UInt32 errors)
 void RP1Ethernet::account(const GEM::Report &report)
 {
     _sent += report.sent + report.sendErrors;
+    count(_counts.received, report.received);
+    count(_counts.sent, report.sent);
+    count(_counts.noBuffer, report.noBuffer);
+    count(_counts.overruns, report.overruns);
     if (report.receiveErrors != 0) {
         // Only the errors: since the kernel keeps the packets that go out (PullModel), it also counts by itself what comes in.
         ifnet_stat_increment_in(_interface->getIfnet(), 0, 0, report.receiveErrors);
@@ -623,7 +729,7 @@ void RP1Ethernet::account(const GEM::Report &report)
         countOutput(0, report.sendErrors);
     }
     _ethernetCounters->dot3RxExtraEntry.resourceErrors += report.noMemory;
-    _ethernetCounters->dot3RxExtraEntry.overruns += report.overruns;
+    _ethernetCounters->dot3RxExtraEntry.overruns += report.noBuffer + report.overruns;
 }
 
 // MARK: - The link
@@ -756,9 +862,7 @@ void RP1Ethernet::timerFired(IOTimerEventSource *)
         _standstillsTold = _standstills;
         setProperty("Standstills", _standstills, 32);
     }
-    if (gap() != _gem.gap()) {
-        _gem.setGap(gap());
-    }
+    adaptGap({ });                                      // also if nothing comes in any more
     if (_gem.options().checkReceived) {
         GEM::Report report;
         report.receiveErrors = _gem.checksumErrors();

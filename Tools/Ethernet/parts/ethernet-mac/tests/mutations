@@ -44,7 +44,7 @@ while (found < kSlots) { => while (true) {
 !length || length > kBufferSize) => length > kBufferSize)
 || length > kBufferSize) => )
 m_used.checkReceived ? Checked(control >> 22 & 3) : Checked::nothing => Checked(control >> 22 & 3)
-(said && !overruns ? 1 : overruns) => (said ? overruns : overruns)
+said && !overruns ? 1 : overruns; => said ? overruns : overruns;
 return answer != kDead; => return true;
 m_gap * 10 / 8 => (m_gap * 10 + 7) / 8
 kManagementClock = 6u << 18 => kManagementClock = 4u << 18
@@ -56,3 +56,23 @@ write(kAddressLow + 8 * i, 0); => (void)i;
 write(kTypeMatch + 4 * i, 0); => 
 uint32_t(kSendWrap) : 0u), uint32_t(out >> 32)); => uint32_t(kSendWrap) : 0u), 0);
 empty() const { return !waiting(); } => empty() const { return waiting() < 2; }
+        tellSent(true); =>
+        if (!m_running || m_tellsSent) => if (true)
+        if (m_running && m_busy && halfEmpty()) => if (false)
+        tellSent(!busy || !halfEmpty()); => tellSent(!busy);
+tellSent(!busy || !halfEmpty()); => tellSent(!busy || full());
+(m_busy ? Detail::kBusySendGap : Detail::kSendGap) => Detail::kSendGap
+        m_tellsSent = true; => 
+        m_busy = false; => 
+        m_platform.barrier();                                   // the rings only after that read => //
+(m_runs ? kEnds : kBegins) => kBegins
+(m_runs ? kEnds : kBegins) => kEnds
+ && m_packets * kWindow / passed <= kMostPackets => 
+m_bytes * kWindow / passed >= => m_bytes >=
+        m_packets = m_bytes = 0; => 
+        m_since = now; => 
+passed < 1'000'000 ? uint32_t(passed) : 1'000'000 => uint32_t(passed)
+if (passed < kWindow && => if (passed <= kWindow &&
+ && !(lost && m_runs)) => )
+!(lost && m_runs) => !lost
+m_runs = now >= m_restsUntil && m_bytes => m_runs = m_bytes
