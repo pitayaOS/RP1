@@ -652,7 +652,7 @@ IOReturn RP1GPIOUserClient::edges(OSObject *target, void *, IOExternalMethodArgu
         return kIOReturnBadArgument;
     }
     if (arguments->scalarInput[2] != 0) {
-        return kIOReturnUnsupported;                // RP1's filter: how fast its clock is has still to be found out
+        return kIOReturnUnsupported;                // RP1's filter: how fast its clock is, is not known
     }
     arguments->scalarOutput[0] = 0;
     return self->_gpio->watch(self, pins, arguments->scalarInput[1]);

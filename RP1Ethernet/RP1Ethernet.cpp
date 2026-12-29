@@ -309,7 +309,7 @@ void RP1Ethernet::free()
 
 bool RP1Ethernet::prepareHardware(IOService *provider)
 {
-    // Without the boot-arg: cached receive buffers and fewer interrupts, which helped on the Pi; the rest showed no gain there
+    // Without the boot-arg: cached receive buffers and fewer interrupts, which help on a Pi; the rest shows no gain there
     if (!PE_parse_boot_argn("rp1eth", &_options, sizeof(_options))) {
         _options = kDefaultOptions;
     }
@@ -707,8 +707,8 @@ void RP1Ethernet::adaptGap(const GEM::Report &report)
 }
 
 /// For netstat and Activity Monitor. IONetworkStats, which the family wants for this, stays 0: its if_output() takes the difference to what it saw last without a
-/// lock, and when two threads send at once that can be negative: it then adds almost 2^32 packets (36 times in one start
-/// on the Pi). When both see the same old value, it counts packets twice.
+/// lock, and when two threads send at once that can be negative: it then adds almost 2^32 packets, and on a Pi
+/// that is not rare. When both see the same old value, it counts packets twice.
 void RP1Ethernet::countOutput(UInt32 packets, UInt32 errors)
 {
     ifnet_stat_increment_out(_interface->getIfnet(), packets, 0, errors);      // the bytes the family counts itself

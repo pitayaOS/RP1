@@ -75,6 +75,17 @@ static bool word(const char *name, const char *wanted) {
     return !strcmp(text, wanted);
 }
 
+static bool yes(const char *name) {
+    io_service_t service = find();
+    CFStringRef key = CFStringCreateWithCString(NULL, name, kCFStringEncodingUTF8);
+    CFTypeRef is = IORegistryEntryCreateCFProperty(service, key, NULL, 0);
+    const bool right = is && CFGetTypeID(is) == CFBooleanGetTypeID() && CFBooleanGetValue(is);
+    if (is) CFRelease(is);
+    CFRelease(key);
+    IOObjectRelease(service);
+    return right;
+}
+
 /// The driver looks every 2 seconds, and QEMU may be slow.
 static bool becomes(int level, double seconds) {
     for (int i = 0; i < seconds * 10; i++) {
@@ -194,15 +205,17 @@ static void temperatures(io_connect_t fan) {
 }
 
 static void faults(io_connect_t fan) {
+    check(number("FanCount") == 1 && number("FanFaultCode") == 0 && yes("PitayaSensors"), "there is a fan, and others find it");
     check(!one(fan, 100) && becomes(100, 6), "a curve");
-    check(pico_order(DEGREES, 0) && becomes(255, 6) && word("FanFault", "the temperature cannot be read") && !one(fan, 100) && !one(fan, 110) && stays(255), "no temperature: full speed, whatever is set");
+    check(pico_order(DEGREES, 0) && becomes(255, 6) && word("FanFault", "the temperature cannot be read") && number("FanFaultCode") == 1 && !one(fan, 100) && !one(fan, 110) && stays(255), "no temperature: full speed, whatever is set");
     check(pico_order(DEGREES, 45) && !reset(fan) && !one(fan, 100) && stays(255) && word("FanFault", "none"), "and for a while after it");
     check(becomes(100, 40) && look(fan).state == kFanMine, "then the curve counts again");
-    check(pico_order(TURNS, 0) && becomes(255, 6) && word("FanFault", "the fan does not turn") && look(fan).state == kFanStalled && word("FanCurve", "own"), "the fan stands still: the curve is given up");
+    check(pico_order(TURNS, 0) && becomes(255, 6) && word("FanFault", "the fan does not turn") && number("FanFaultCode") == 3 && look(fan).state == kFanStalled && word("FanCurve", "own"), "the fan stands still: the curve is given up");
     check(pico_order(TURNS, 24) && becomes(64, 45) && look(fan).state == kFanStalled, "the driver's own afterwards, and the app can see why");
+    check(number("FanCount") == 1, "a fan that stood still is still one");
     check(!one(fan, 100) && becomes(100, 6) && look(fan).state == kFanMine && !reset(fan) && becomes(64, 6), "set again, it counts");
-    check(!one(fan, 100) && becomes(100, 6) && pico_order(DEGREES, 130) && becomes(255, 6) && word("FanFault", "the temperature makes no sense"), "130 degrees: full speed");
-    check(pico_order(TURNS, 250) && pico_order(DEGREES, 45) && stays(255) && word("FanFault", "the fan's speed makes no sense"), "25000 rpm at 45 degrees: it stays at full speed");
+    check(!one(fan, 100) && becomes(100, 6) && pico_order(DEGREES, 130) && becomes(255, 6) && word("FanFault", "the temperature makes no sense") && number("FanFaultCode") == 2 && number("Temperature") == 0, "130 degrees: full speed");
+    check(pico_order(TURNS, 250) && pico_order(DEGREES, 45) && stays(255) && word("FanFault", "the fan's speed makes no sense") && number("FanFaultCode") == 4, "25000 rpm at 45 degrees: it stays at full speed");
     check(pico_order(TURNS, 24) && becomes(100, 45) && word("FanFault", "none") && !reset(fan) && becomes(64, 6), "and the app's curve counts again when both are right");
 }
 
@@ -416,7 +429,7 @@ static int levels(void) {
     return bad != 0;
 }
 
-// What the firmware says, through the driver BroadcomBCM2712Mailbox, which was called BCM2712Mailbox before; only reads. The numbers are from its MailboxCalls.h, version 1, where a number never gets another meaning
+// What the firmware says, through the driver BroadcomBCM2712Mailbox, or one with the name BCM2712Mailbox; only reads. The numbers are from its MailboxCalls.h, version 1, where a number never gets another meaning
 enum { MAILBOX_READ = 1, MAILBOX_THROTTLED = 1, MAILBOX_CLOCK_ARM = 2, MAILBOX_TEXT = 2048 };
 
 /// "throttled=0x0" as 0, "frequency(0)=2400000000" as that; -1 if there is no answer.

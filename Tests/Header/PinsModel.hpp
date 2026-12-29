@@ -40,7 +40,7 @@ struct PinsModel
     std::function<void()> before;                   ///< Before each access: the world goes on
     std::function<void(uint32_t)> watch;            ///< Each write, with its offset
 
-    /// As a Pi 5 had them after a start: free pins have no function, the pad off and the input off.
+    /// As a Pi 5 has them after a start: free pins have no function, the pad off and the input off.
     PinsModel()
     {
         for (uint32_t pin = 0; pin < kPins; pin++) {

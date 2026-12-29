@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""long-test.py: long.c in macOS in QEMU, with a USB disk that Apple's older disk driver serves (bulk only, up to 1 MiB in one request) and that holds only zeros. Up to 1.4.1 the driver set no limit for one
-piece of memory, and a transfer block has 17 bits for its length: a piece of 128 KiB became one of 0.
+"""long-test.py: long.c in macOS in QEMU, with a USB disk that Apple's older disk driver serves (bulk only, up to 1 MiB in one request) and that holds only zeros. A transfer block
+has 17 bits for its length: without the driver's limit for one piece of memory a piece of 128 KiB becomes one of 0.
 
 line.c runs here too, but only to show that the program itself is right: what it looks for only a Pi can have.
 

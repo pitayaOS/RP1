@@ -85,6 +85,7 @@ public:
         uint32_t rpm;                   ///< At the speed `before`
         uint32_t before, speed;         ///< Of 255: until now, and from now on. Full speed while the fan does not follow
         FanControl::Fault fault;
+        FanControl::Presence presence;
         bool hasCurve, stalled;         ///< An app's curve is in force; or it is gone, as the fan stood still with it
         bool follows, restarted;        ///< The settings are right; they were not before this look, and the fan was started again
         bool tooFast;                   ///< It turns as at full speed, though it has been told to be slow for kLooks looks: whatever the settings say, it does not follow
@@ -103,6 +104,7 @@ public:
         state.follows = _follows;
         state.speed = _control.update(state.temperature, state.rpm);
         state.fault = _control.fault();
+        state.presence = _control.presence();
         _fast = state.before <= kSlow && state.rpm >= kFast && state.fault == FanControl::Fault::none ? _fast + (_fast < kLooks) : 0;
         state.tooFast = _fast == kLooks;
         state.hasCurve = _control.hasCurve();

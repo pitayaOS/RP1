@@ -5,8 +5,8 @@
 //  Copyright 2026 Alex Garcia
 //  SPDX-License-Identifier: Apache-2.0
 //
-//  The header's pins of a Raspberry Pi 5 for apps: HeaderCalls.h is their interface, Documents/RP1Header.md says how and why. This version has the pins
-//  (RP1GPIO), I2C1 (RP1I2C), the serial port Serial4 (RP1Serial), SPI1 (RP1SPIBus) and PWM (RP1PWM).
+//  The header's pins of a Raspberry Pi 5 for apps: HeaderCalls.h is their interface, Documents/RP1Header.md says how and why. The driver has the pins
+//  (RP1GPIO), I2C1 (RP1I2C), the serial ports Serial4 and, without a console there, Serial0 (RP1Serial), SPI1 and, without a flash, SPI0 (RP1SPIBus), and PWM (RP1PWM).
 //
 //  The node, a child of RP1's:
 //    compatible          "xcr,rp1-header"

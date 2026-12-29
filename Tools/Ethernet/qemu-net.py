@@ -66,7 +66,7 @@ __private_extern__ int _kext_apple_cc = __APPLE_CC__;
     sh("hdiutil", "create", "-size", "8m", "-fs", "HFS+", "-layout", "NONE", "-volname", "hello", "-srcfolder", OUT + "/root", "-format", "UDRW",
        "-o", OUT + "/ramdisk.dmg")
     sh("python3", os.path.join(qemu.snapshot(), "hfsroot.py"), OUT + "/ramdisk.dmg")
-    # KEXT: another build of the driver, to see that a test notices what an old one did wrong
+    # KEXT: another build of the driver, to see that a test notices what that one does wrong
     base = "build/xcode/Build/Products/Release/RP1.kext"
     print(sh("../Shared/kc.sh", OUT + "/kc", "--kext", os.environ.get("KEXT", "build/xcode/Build/Products/Release/RP1Ethernet.kext"), "--kext", base,
              "--kext", OUT + "/Namer.kext",

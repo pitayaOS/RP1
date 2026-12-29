@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // fan-plugin.cpp: a QEMU plugin that makes PWM1's channel 3 out of the memory that stands for RP1 in qemu-test.py and ../RP1/pi/guest.py: what is written stays as it is, but the update bit
 // clears itself, as in RP1 (RP1 Peripherals 3.4.5), and only then the channel works with what is in its registers: on a Pi 5 the
-// fan stayed at full speed when the driver neither set the bit nor had FIFO_POP_MASK on; which of the two it needs is not known, and this is the stricter guess. The duty that counts is at 0xf0 of the block, where RP1 has nothing, for the tests. GPIO45's status shows what the channel puts out. A signal with gaps shows as high, as the driver has to look for low all the time.
+// fan stays at full speed if the driver neither sets the bit nor has FIFO_POP_MASK on; which of the two it needs is not known, and this is the stricter guess. The duty that counts is at 0xf0 of the block, where RP1 has nothing, for the tests. GPIO45's status shows what the channel puts out. A signal with gaps shows as high, as the driver has to look for low all the time.
 // rp1=<address>: where RP1 is in the guest's memory. stuck=on: the output stays high, whatever is written; then the driver must keep full speed and say so.
 #include <qemu-plugin.h>
 #include <glib.h>
@@ -50,7 +50,7 @@ void onStore(unsigned, qemu_plugin_meminfo_t info, uint64_t vaddr, void *)
     const uint32_t global = get(pwm);
     if (global >> 31) {
         put(pwm, global & ~(1u << 31));
-        // A duty counts when the channel is switched on, as a Pi has shown, and later only with bit 8 and an update: whether RP1 asks for both is not known
+        // A duty counts when the channel is switched on, as on a Pi, and later only with bit 8 and an update: whether RP1 asks for both is not known
         const bool on = !(gGlobal & 1 << 3) && (global & 1 << 3);
         gGlobal = global, gControl = get(pwm + 0x44), gRange = get(pwm + 0x48), gDuty = on || (gControl >> 8 & 1) ? get(pwm + 0x50) : gDuty;
         put(pwm + kTaken, gDuty);

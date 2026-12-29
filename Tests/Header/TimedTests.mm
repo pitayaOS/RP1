@@ -656,7 +656,7 @@ uint64_t numberOf(const std::vector<int> &bits, size_t count) { uint64_t all = 0
     }
 }
 
-/// Seen on a Pi: a sensor takes a low that became too long for a reset, and answers. An app that begins anew at once must not pull into that answer: it would hear "nobody".
+/// A sensor takes a low that became too long for a reset, and answers. An app that begins anew at once must not pull into that answer: it would hear "nobody".
 - (void)testAfterALateOneTheNextResetIsAnswered
 {
     unsigned late = 0;

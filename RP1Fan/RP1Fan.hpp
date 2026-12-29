@@ -8,11 +8,14 @@
 //  The Raspberry Pi 5's fan, by the temperature of its processor. Fan.hpp has the registers, FanControl.hpp the speeds; this class
 //  calls them every two seconds and shows the result in the registry:
 //
-//    Temperature         thousandths of a degree, 0 if it cannot be read
+//    Temperature         thousandths of a degree, 0 if it cannot be read or makes no sense
 //    FanLevel            the speed asked for, of 255
 //    FanRPM              the speed that the fan reported just before FanLevel was set
 //    FanFault            why the fan is at full speed, or "none"
+//    FanFaultCode        the same as a number, 0 for "none": FanControl::Fault
+//    FanCount            1 if there is a fan, 0 if it has never turned since the start; not there while that is not known
 //    FanCurve            "app" if an app's curve is in force, else "own"
+//    PitayaSensors       true: whoever looks for temperature and fan, whatever the board, finds them by this
 //
 //  FanCalls.h has the calls with which an app sets a curve, FanCurve.hpp whose curve counts.
 //

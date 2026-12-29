@@ -13,8 +13,8 @@
 //  which the loader fills in. The nub also has `dma-window`.
 //
 //  Boot-arg `rp1eth`, a sum: 1 the GEM checks received packets, 2 it makes the checksums of sent ones, 4 keeps the receive buffers in
-//  cached memory, 8 does not offer Energy Efficient Ethernet. Without it: 4, which helped on the Pi; `rp1eth=0` is none.
-//  The same sum can be changed while macOS runs, as root: `sysctl -w net.rp1eth.options=<sum>`. It takes effect when the interface
+//  cached memory, 8 does not offer Energy Efficient Ethernet, 16 is net.rp1eth.sparing, 32 net.rp1eth.streamgap. Without it: 4 + 16 + 32; `rp1eth=0` is none.
+//  The sum of the first four can be changed while macOS runs, as root: `sysctl -w net.rp1eth.options=<sum>`. It takes effect when the interface
 //  comes up next (`ifconfig <it> down; ifconfig <it> up`); reading it gives the sum asked for, the property `Options` the one in force.
 //
 //  Everything after start() runs on the work loop: interrupts, the timer, the family's commands, and outputStart().

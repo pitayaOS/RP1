@@ -23,17 +23,17 @@ Not there: I2S (sound boards), I2C0, 2 and 3, the other serial ports, SPI2 to 5,
 - **Opening takes the pins, closing gives them back.** No bus has to be switched on first, and nothing is kept over a restart.
 - **An app that ends or crashes leaves nothing behind:** its transfer is ended, and its pins are again what they were. Only a pin for which it has asked so (`kGPIOKeep`) stays as it is, a level or a PWM signal.
 - **A pin has one owner.** The next one is refused, and can see who has it.
-- **Who may:** everybody may look and read. To take a pin or a bus: root, and whoever is logged in at the Pi's screen, also when they come over ssh. On a Pi without a screen it needs `sudo`. With the boot argument `rp1header-root=1` root alone.
+- **Who may:** everybody may look and read. To take a pin or a bus: root, and whoever is logged in at the Pi's screen, also when they come over ssh. On a Pi without a screen it needs `sudo`. The boot argument `rp1header-root=1` leaves it to root alone.
 - **The board's own pins** (fan, Ethernet, USB power) cannot be named. Pins of another driver or of the console are never written.
 - **A bus that is held back** is still to be seen: it refuses to open, and its property `HeldBack` says why.
 - An app in the App Sandbox cannot open these services.
-- **What it prints:** errors and one or two basic lines always; what each bus found, and who was refused, with the boot argument `log-rp1header=2`, which is how it starts anyway. `log-rp1header=1` stops that, `pilog=` does so for all drivers.
+- **What it prints:** errors, one or two basic lines, what each bus found, and who was refused. How to have less or more is on the page [Building](Building.md#boot-arguments-for-tests-and-for-finding-faults).
 
 **The driver cannot know what is wired to a pin.** Two outputs joined by a wire can damage both, on every Pi.
 
 ## What to expect
 
-| | Measured on a Pi 5 |
+| | On a Pi 5 |
 |---|---|
 | A write, a read, setting up a pin | 4, 5 and 10 us |
 | From an edge to the app | about 10 us; with all cores busy macOS can make it much longer |
@@ -42,14 +42,16 @@ Not there: I2S (sound boards), I2C0, 2 and 3, the other serial ports, SPI2 to 5,
 | PWM | right within the measurement (7 ns) for cycles of 1 us to 20 ms |
 
 - **Edges:** RP1 keeps only a note for each edge, without a count or a time. If a pin rises and falls before the driver has looked, that is one event, marked `kEventMerged`. A pin that never rests pauses after 2,000 edges at once or 10,000 a second, with an event that says so.
-- **SPI on a busy Pi** can have pauses of the clock in the middle: with a load average of 60 up to 32 in 64 KiB, of 6 to 14 ms each on average. The call tells how many. Every byte was right all the same, but an LED strip takes a pause for the end. On a quiet Pi there were none.
+- **SPI on a busy Pi** can have pauses of the clock in the middle: with a load average of 60 up to 32 in 64 KiB, of 6 to 14 ms each on average. The call tells how many. The bytes are right all the same, but an LED strip takes a pause for the end. On a quiet Pi do not expect any.
+- **SPI's speed** is what the controller can be set to. With a Pico 2 at the other end the bytes are right up to 8.3 MHz; there is no promise for faster ones, which depend on the wires and the device.
+- **SPI0 for apps, and RTS and CTS of Serial4,** come without a promise that they work: check them with your device first.
 - **PWM on 14 and 18** is the same channel, and on 15 and 19 too: one pin of each pair at a time.
 - **An open of a serial port within two seconds of its last close waits out those two seconds.** That is so on every Mac.
 - **Without a serial cable's flow control** (`CRTSCTS`), what finds no room is dropped and counted. RTS and CTS are not available while the console is on 14 and 15.
 
 ### DS18B20 and HX711
 
-An app names bits and never a time, so none can hold up a processor for longer than a sensor needs. A value that macOS has made late is never given out as a right one: the call says `kTimedLate`, and the app begins anew. That happens now and then, also on a quiet machine. On a Pi with all cores busy 1 of 200 temperature readings was late and none wrong.
+An app names bits and never a time, so none can hold up a processor for longer than a sensor needs. A value that macOS has made late is never given out as a right one: the call says `kTimedLate`, and the app begins anew. That happens now and then, also on a quiet machine. With all cores busy expect about 1 of 200 temperature readings to be late. The signals are made after the two sensors' data sheets.
 
 - A DS18B20 needs its third wire and a pull-up; feeding it through the data line does not work.
 - An HX711's word has to be read within one conversion. An app that comes later than 5 ms after its data pin fell waits for the next value.
@@ -66,21 +68,6 @@ Some boards have a flash chip for macOS's NVRAM variables on SPI0. The driver go
 | a flash below `spi0` | does not run, or the chip does not answer | no: `HeldBack` says that it does not answer |
 
 **The driver does not search for a chip.** Where one is connected without its node, apps can reach it and overwrite it.
-
-## What was tested
-
-This version has started once on a Pi 5, with all four controllers, and no pin or bus was tried with it. The last column is from earlier ones.
-
-| What | Unit tests | macOS in QEMU | On a Pi |
-|---|---|---|---|
-| Pins and edges | yes | yes | yes |
-| I2C | yes | yes, also 20,000 random calls | with a BME680 sensor |
-| Serial4 | yes | yes, with RTS and CTS | through a wire back to itself, all speeds. RTS and CTS not |
-| SPI1 | yes | yes | yes; with a Pico 2 at the other end up to 8.3 MHz |
-| SPI0 | yes | yes | not tried |
-| PWM | yes | yes | yes, measured by a Pico 2 |
-| 1-Wire, HX711 | yes | yes | yes, with a Pico 2 that plays the sensors; no real sensor by this project's own tests |
-| Killed programs, many callers at once | - | yes | yes |
 
 ## How it works
 

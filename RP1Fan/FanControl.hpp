@@ -99,11 +99,21 @@ public:
     /// The fan stood still at a speed that only the app's curve brought about, so that curve is gone. Until the next setCurve().
     bool stalled() const { return _stalled; }
 
+    /// The numbers are published, as FanFaultCode.
     enum class Fault : uint8_t { none, noTemperature, badTemperature, noRotation, badRotation };
+
+    /// Whether there is a fan. One that has never turned since the start is most likely not plugged in; nobody can tell it from here from one that only fails.
+    enum class Presence : uint8_t { unknown, no, yes };
+    Presence presence() const { return _presence; }
 
     /// The speed from now on.
     uint32_t update(Temperature temperature, uint32_t rpm)
     {
+        if (rpm > 0 && rpm <= kFastest) {
+            _presence = Presence::yes;
+        } else if (rpm == 0 && _presence == Presence::unknown) {
+            _presence = Presence::no;
+        }
         _fault = judge(temperature, rpm);
         if (_fault != Fault::none) {
             if (_fault == Fault::noRotation && _appAsked) {
@@ -182,6 +192,7 @@ private:
     bool _appAsked = false;                             // the speed until now is not the one that our own curve asks for
     bool _stalled = false;
     Fault _fault = Fault::none;
+    Presence _presence = Presence::unknown;
 };
 
 #endif /* FanControl_hpp */

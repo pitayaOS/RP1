@@ -1,6 +1,6 @@
 # Credits
 
-What the drivers know about the hardware comes from the documents and sources below, and from measurements on a Pi. Some values first came from earlier drivers for this board and were then checked against these sources. The page of a driver says so where a value is our own choice, or where no document has it. Each driver's page in `Documents/` says which fact is from where, under "Sources".
+What the drivers know about the hardware comes from the documents and sources below, and from measurements on a Pi. Some values first came from earlier drivers for this board and were then checked against these sources. The values in the drivers agree with them. Where none of them has a value, the driver's page says that it is measured on the board or our own choice. Each driver's page in `Documents/` says which fact is from where, under "Sources".
 
 ## Hardware
 

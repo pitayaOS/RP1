@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""hang-test.py: what happens when a USB device is there but takes no address, as the receiver of a wireless keyboard once did? QEMU has no such device, so this builds the driver
+"""hang-test.py: what happens when a USB device is there but takes no address, as the receiver of a wireless keyboard may do? QEMU has no such device, so this builds the driver
 once more, in a folder of its own beside this one, with a createDevice() that fails at one place (boot arguments hang-at, a location ID, and hang-times). Shown is what our drivers do then:
   alone       nothing else is plugged in: the ports lose their power once, after the third time, and the device comes
   other       a mouse is plugged in at the other controller: nothing loses its power, the log says what to do, and the mouse stays

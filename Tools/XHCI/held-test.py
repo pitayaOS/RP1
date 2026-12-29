@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""held-test.py: what happens when a USB controller is held up for longer than Apple's driver waits, as on a Pi 5 whose memory was kept busy? QEMU's controller is always quick, so this builds the
+"""held-test.py: what happens when a USB controller is held up for longer than Apple's driver waits, as on a Pi 5 whose memory is kept busy? QEMU's controller is always quick, so this builds the
 driver once more, in a folder of its own beside this one, whose way to the first controller's registers shows a slow one, once (boot argument held=1 to 3). A keyboard is plugged in there and a mouse at the second.
   command     2: it does not hear of the third command, nor of what follows until it is reset. Apple waits 2 seconds
   halt        1: the same, and when it is told to stop then, it says for 100 ms that it still runs. Apple waits 16. So the recovery itself fails at first

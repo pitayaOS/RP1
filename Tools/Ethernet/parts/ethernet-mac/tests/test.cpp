@@ -207,7 +207,7 @@ static void sending()
         } }
     { Rig t(2); CHECK(!t.give(0)); CHECK(!t.give(1519)); CHECK(t.give(1518)); CHECK(t.give(1));
       CHECK(!t.d.send(100, [](uint8_t *) { return false; })); t.run(); CHECK(t.m.sentPackets.size() == 2 && t.m.sentPackets == t.given); }
-    { // Bursts, and nothing after them, as on a Pi 5: there the last one to three packets stayed until the next was sent.
+    { // Bursts, and nothing after them. On a Pi 5 the last one to three packets can stay until the next is sent, if nobody looks after them.
         uint32_t starts = 0;
         for (uint32_t kind = 0; kind < 12; ++kind) {
             Rig t(kind + 1); t.m.whenDry = Model::Dry(kind % 3); t.m.usedOnce = kind % 6 >= 3; t.m.atOnce = 4; t.m.readsAhead = 20; t.m.slowReads = 1; t.m.slowest = 1.5;

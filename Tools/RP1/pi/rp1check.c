@@ -3,7 +3,7 @@
 // rp1check.c: checks for macOS on the Pi, for job/run.sh. Only devices below a RP1XHCI are touched.
 //
 //   rp1check requests <seconds>    to every device at once, "get status" again and again. macOS sends each one to the device. ("Get
-//                              descriptor" it answers from its memory: of 3000 at most 236 reached a device in QEMU.) A lost interrupt shows as a request that takes its whole time limit, two seconds.
+//                              descriptor" it answers from its memory, but for a few.) A lost interrupt shows as a request that takes its whole time limit, two seconds.
 //                              One slower than LATE seconds is wrong too: 0.5 without LATE in the environment, more only for QEMU on a busy Mac
 //   rp1check delays <seconds>  the same with a witness beside each asker: a thread that asks the same device every 2 ms and that the scheduler prefers. For each asker its three longest
 //                              answers: when, how long, and how many the witness got meanwhile. Many: USB went on, and only the asker was not let onto a processor. Hardly any: the

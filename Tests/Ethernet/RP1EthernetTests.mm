@@ -863,7 +863,7 @@ struct Machine {
     XCTAssert(m.gem.halfEmpty() && !m.gem.full());
 }
 
-/// As on a Pi 5 with 1.6.1: the last packets of a burst stayed in the ring until the next one was sent, 3 to 10 of 100 times.
+/// The end of a burst. With nobody to look after them its last packets can stay in the ring until the next one is sent: on a Pi 5 they do 3 to 10 of 100 times.
 /// `net`: service() is also called each 80 packets' time as long as something waits, as the driver's timer does. Returns how many of the bursts were not whole
 static uint32_t burstsLeftBehind(bool lingers, bool net, uint32_t &violations, bool busy = false)
 {

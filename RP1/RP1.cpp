@@ -20,7 +20,7 @@ OSDefineMetaClassAndStructors(RP1, IOService)
 
 PI_LOG_LEVEL;
 
-/// How long the USB ports are without power, in milliseconds. How fast the voltage falls depends on what is plugged in; of three devices on a Pi the slowest was gone after 28 ms.
+/// How long the USB ports are without power, in milliseconds. How fast the voltage falls depends on what is plugged in: a device can last for 28 ms.
 static constexpr uint32_t kPortsOff = 1000;
 
 namespace {
@@ -523,7 +523,7 @@ bool RP1::openMemory()
             if (status != RP1Chip::LinkStatus::doesNotHalt) {
                 break;
             }
-            // Once, on a Pi, one did not say in 20 ms that it had halted, after a test had changed its settings. Now it has 100
+            // The specification gives a controller 16 ms to halt, but after a change of its settings one can need more than 20. So it has 100
             logMasters(attempt == 0 ? "100 ms after the halt" : "500 ms later");
             if (attempt == 0) {
                 IOSleep(500);

@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """smoke-test.py [runs] [all] [swapped]: four cores, a root file system on a USB disk, input devices on both controllers, and two keyboards unplugged
 and plugged in again twelve times each. Needs Tools/build.sh and Tools/XHCI/kc.sh disk.
-The controllers are on nubs of RP1; all: Ethernet, SPI and the fan too. A node of an old tree is there as well, which the driver must refuse.
+The controllers are on nubs of RP1; all: Ethernet, SPI and the fan too. A controller's node outside of RP1's is there as well, which the driver must refuse.
 The first digits of a location ID must be the controller's bus-number. The one that starts first would be 0 anyway, and that is mostly usb0; so swapped: with the
 two numbers exchanged.
 See usb_machine.py."""

@@ -527,7 +527,7 @@ uint32_t connectedPorts(const Registers &registers, uint32_t offset)
 }
 
 /// Did the devices lose their power while pin 42 was low? Only the pin's output is written for that, so a device that vanishes for a controller whose port is awake has no supply any more.
-/// The other way round it is less sure: with the controllers halted, at the start, a port kept the bit for a device that was gone 18 ms after a cut with them running (seen on a Pi).
+/// The other way round it is less sure: with the controllers halted, at the start, a port can keep the bit for a device that is gone, though with them running the same one vanishes 18 ms after a cut.
 struct CutSeen {
     enum Verdict { nothingThere, allGone, stillThere, unknown };
 

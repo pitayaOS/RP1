@@ -1,12 +1,19 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""planted-bugs.py: do the fan's unit tests find mistakes in what an app's curve brought? Plants one bug after the other in a copy of FanControl.hpp or FanCurve.hpp and runs the tests: each has to be found, and the code
+"""planted-bugs.py: do the fan's unit tests find mistakes in the code for an app's curve? Plants one bug after the other in a copy of FanControl.hpp or FanCurve.hpp and runs the tests: each has to be found, and the code
 as it is has to pass. Needs no Pi and no QEMU."""
 import concurrent.futures, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BUGS = [
+    ("a fan that stands still is gone", "rpm == 0 && _presence == Presence::unknown", "rpm == 0"),
+    ("a dead link is a fan", "if (rpm > 0 && rpm <= kFastest) {", "if (rpm > 0) {"),
+    ("the fastest is none", "rpm > 0 && rpm <= kFastest", "rpm > 0 && rpm < kFastest"),
+    ("a dead link is no fan", "} else if (rpm == 0 && _presence", "} else if (_presence"),
+    ("a fan that starts late is not seen", "if (rpm > 0 && rpm <= kFastest) {", "if (rpm > 0 && rpm <= kFastest && _presence != Presence::no) {"),
+    ("without a temperature nothing is said of the fan", "        if (rpm > 0 && rpm <= kFastest) {", "        if (temperature == kNoTemperature) {\n        } else if (rpm > 0 && rpm <= kFastest) {"),
+    ("another order of the faults", "{ none, noTemperature, badTemperature, noRotation, badRotation }", "{ none, badTemperature, noTemperature, noRotation, badRotation }"),
     ("the app's speed counts alone", "app > lowest ? app : lowest;", "app;"),
     ("the lowest counts alone", "app > lowest ? app : lowest;", "lowest;"),
     ("the lower speed counts", "app > lowest ? app : lowest;", "app < lowest ? app : lowest;"),

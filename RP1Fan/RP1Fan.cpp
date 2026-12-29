@@ -90,6 +90,7 @@ bool RP1Fan::start(IOService *provider)
     setProperty(kHaltRestart, 0ull, 32);
     setProperty(kPanic, 0ull, 32);
     setProperty("FanCurve", "own");
+    setProperty("PitayaSensors", true);
     setProperty(kIOUserClientClassKey, "RP1FanUserClient");
     _ready = true;
     registerService();
@@ -228,10 +229,21 @@ void RP1Fan::update(IOTimerEventSource *)
         PiDetail("%s", _hasCurve ? "an app's curve counts now, never slower than the lowest one" : state.stalled ? "the fan stood still with the app's curve: our own again" : "our own curve again");
     }
     const Temperature temperature = shown(state.temperature);
-    setProperty("Temperature", static_cast<unsigned long long>(temperature), 32);
+    // Others read these one by one and go by the code: so it comes first with a fault and last without one, and no wrong value is ever beside a code that calls it right.
+    const auto showCode = [&](bool now) {
+        if (now) {
+            setProperty("FanFaultCode", static_cast<unsigned long long>(state.fault), 32);
+        }
+    };
+    showCode(state.fault != FanControl::Fault::none);
+    setProperty("Temperature", state.fault == FanControl::Fault::badTemperature ? 0ull : static_cast<unsigned long long>(temperature), 32);
     setProperty("FanLevel", state.speed, 32);
     setProperty("FanRPM", state.rpm, 32);
     setProperty("FanFault", FanControl::describe(state.fault));
+    showCode(state.fault == FanControl::Fault::none);
+    if (state.presence != FanControl::Presence::unknown) {
+        setProperty("FanCount", state.presence == FanControl::Presence::yes, 32);
+    }
     if (state.fault != _fault) {
         _fault = state.fault;
         if (_fault == FanControl::Fault::none) {

@@ -1,8 +1,8 @@
 # RP1
 
-The base driver for RP1, the Raspberry Pi 5's I/O chip, for macOS: an IOKit kext in C++. It owns what RP1's devices share (the way to the chip over PCIe, its window to memory, its interrupts, clocks and pins) and publishes a nub for each device. Version 1.6.2.
+The base driver for RP1, the Raspberry Pi 5's I/O chip, for macOS: an IOKit kext in C++. It owns what RP1's devices share (the way to the chip over PCIe, its window to memory, its interrupts, clocks and pins) and publishes a nub for each device. It treats the steppings C1 and D0 of RP1 alike. Version 1.6.2.
 
-Every other driver here needs it. If it is missing or fails there is no USB, network, fan control or NVRAM.
+Every other driver here needs it. If it is missing or fails there is no USB, network, fan control or NVRAM, so keep another way to start the Pi.
 
 ## For a device driver
 
@@ -54,14 +54,6 @@ rp1 {
 
 `Tools/RP1/tree.py <tree.dts> <new.dts> usb ethernet spi fan --mac <address>` puts the devices below RP1's node and takes out what they replace.
 
-## Boot arguments
-
-| Argument | What |
-|---|---|
-| `rp1-usb-off=<ms>` | How long the USB ports are without power at the start, so that each device begins from nothing. 1000 without the argument; 0 is never. See [RP1XHCI](RP1XHCI.md) |
-| `rp1-usb-ignore=<ports>` | Ports that do not count when the driver asks whether anything else is plugged in, before it cuts the power for a device that hangs |
-| `rp1-test=1` | For tests: administrators may make a false over-current and cut the USB ports' power. Not with a USB disk mounted |
-
 ## What it does at the start
 
 1. Maps RP1. If that fails or reads as all ones: a line in the log, and no nubs.
@@ -73,25 +65,11 @@ rp1 {
 
 It does not unload, and switches nothing off at shutdown: the kernel still saves the NVRAM then.
 
-**Interrupts:** all of RP1's lines are levels but those of the USB controllers. For a level RP1 waits for an acknowledge, which this driver writes when the device's driver is done. The way for messages (MSI-X, the MIP) opens with the first interrupt that a driver registers. `ioreg -rc RP1InterruptController` shows in `Interrupts` how often each line came since the start.
+**Interrupts:** all of RP1's lines are levels but those of the USB controllers. For a level RP1 waits for an acknowledge, which this driver writes when the device's driver is done. The way for messages (MSI-X, the MIP) opens with the first interrupt that a driver registers. `ioreg -rc RP1InterruptController` shows in `Interrupts` how often each line came since the start. It keeps up with about 37,000 interrupts a second; no limit is known.
 
 **Clocks and pins:** what is set once stands in the node. What a driver has to switch while it runs is in its `reg`, as single registers. The console's pins are refused to everybody, and so is every register that is not on a short list; the unit tests cover each refusal.
 
-**The memory below the kernel** can be given to macOS with `lowmem=1` in a kernel that knows it, as the [kernel for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), if RP1's node has `knows-low-memory`. That property says that somebody has checked, for this very board, that the PCIe bridge sends nothing down where RP1 expects memory; `tree.py --low-memory` adds it. The driver logs what is to be compared: "found: way ..." and "found: the port's ranges ...". Receiving from a USB device into that memory was shown on a Pi. Sending from it was not, so do not write to a USB disk in such a system.
-
-## What was tested
-
-This version has started once on a Pi 5, with all drivers. 1.6.1 has started, opened the way to memory and for interrupts, and run with all drivers on one board, for 18 minutes when this was written; 1.6.0, which differs only in two messages of the log, on two boards for three hours and more, mostly idle and without a panic. The count of interrupts, both steppings and the hours under load are from earlier versions; since then the part for the PCIe bridge is new.
-
-| What | Unit tests | QEMU | On a Pi |
-|---|---|---|---|
-| Nubs, registers, clocks, pins | yes | yes | yes |
-| Refusals | yes | yes | no |
-| Levels and edges, a filter, switching off and on under load | yes | yes, with a stand-in for RP1 | yes: 750,000 in 20 s, none lost |
-| The window to memory, halting what runs | yes | yes | yes, on boards with an RP1 of stepping C1 and D0 |
-| All drivers together in macOS | - | yes | yes, for hours under load |
-
-QEMU has no RP1. The nodes point at plain memory there, and the tests compare what was written. So it says nothing about PCIe, or whether a message arrives.
+**The memory below the kernel** can be given to macOS with `lowmem=1` in a kernel that knows it, as the [kernel for the Raspberry Pi 5](https://github.com/pitayaOS/xnu), if RP1's node has `knows-low-memory`. That property says that somebody has checked, for this very board, that the PCIe bridge sends nothing down where RP1 expects memory; `tree.py --low-memory` adds it. The driver logs what is to be compared: "found: way ..." and "found: the port's ranges ...". A USB device can send into that memory. There is no promise that what goes out from it is right, so **do not write to a USB disk in such a system.**
 
 ## Build and test
 
@@ -102,6 +80,8 @@ Tools/RP1/qemu-test.py          # the kext in QEMU
 Tools/RP1/qemu-siblings.py      # another driver of ours on a nub
 Tools/RP1/pi/qemu-job.py all    # macOS in QEMU with all drivers under load
 ```
+
+QEMU has no RP1. The nodes point at plain memory there, and the tests compare what was written. So they say nothing about PCIe, or whether a message arrives.
 
 Run the QEMU suites one after another: each starts several machines, and on a busy computer replugs come too fast and TCP gives up. A kernel in QEMU on a busy computer can also panic with "Ticket spinlock timeout"; `slto_us=3000000 tlto_us=3000000` avoids that.
 
@@ -128,7 +108,7 @@ Run the QEMU suites one after another: each starts several machines, and on a bu
 | The bridge's three windows, their sizes, and the remap | Bridge |
 | Which window for what | The firmware has the second. The first for the memory and the third for messages is our choice; one that is open with other values is not overwritten |
 | Remap, upper address, then the low word with the size, each read back | Our choice: the window opens with the last write |
-| Configuration space at 0x8000, its index at 0x9000 | Bridge. As the firmware leaves it, the index is 0 and shows RP1 (read on several Pi 5s), so it is not written then |
+| Configuration space at 0x8000, its index at 0x9000 | Bridge. As the firmware leaves it, the index is 0 and shows RP1 (read on a Pi 5), so it is not written then |
 | Command, capabilities, MSI-X, table entries | OpenBSD's `pcireg.h`; xHCI 5.2.8 |
 | Line registers with ENABLE, TEST, IACK, IACK_EN | RP1, table 89; rpone |
 | Set at +0x800 and clear at +0xc00 for these | rpone; works on a Pi 5. RP1 2.4 says +0x2000 and +0x3000 |

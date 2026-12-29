@@ -1,7 +1,7 @@
 // Copyright 2026 Alex Garcia
 // SPDX-License-Identifier: Apache-2.0
 // line.c: does what a USB device sends arrive when its place shares a cache line with something that the processor writes meanwhile? The controller does not see the caches, so a driver has to give such a
-// piece a buffer of its own; RP1XHCI does since 1.4.2. In macOS on a Pi, as root, with any devices plugged in; in QEMU it is always right, as its memory has no caches that a device does not see.
+// piece a buffer of its own; RP1XHCI does. In macOS on a Pi, as root, with any devices plugged in; in QEMU it is always right, as its memory has no caches that a device does not see.
 //
 //   line [<rounds>]          each device below RP1 is asked for its status, 2000 times or <rounds>: into a line of its own, and into the middle of one that a second thread writes to
 //

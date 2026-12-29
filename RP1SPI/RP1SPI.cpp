@@ -153,7 +153,7 @@ bool RP1SPI::sendInitCommands(IOService *provider)
     return good;
 }
 
-/// Whether the flash chip is there: the property ChipID, its number. RP1Header reads it, by this name. Without an answer everything goes on as before.
+/// Whether the flash chip is there: the property ChipID, its number. RP1Header reads it, by this name. Without an answer everything goes on all the same.
 void RP1SPI::identify(IOService *provider)
 {
     OSIterator *children = provider->getChildIterator(gIODTPlane);

@@ -6,7 +6,7 @@
 //  SPDX-License-Identifier: Apache-2.0
 //
 //  RP1's first PWM controller, for the unit tests and for the test in QEMU, after RP1 Peripherals, 3.4. What it does not say has a switch here.
-//  A channel counts from 0 until it reaches its range, so its cycle has range + 1 ticks: measured on a Pi, on four pins.
+//  A channel counts from 0 until it reaches its range, so its cycle has range + 1 ticks, as measured on a Pi.
 //
 
 #ifndef PWMModel_hpp

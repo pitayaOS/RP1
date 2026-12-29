@@ -96,7 +96,7 @@ struct Board {
             const bool update = block == pwm && offset == 0 && value >> 31;
             board->values[block][offset] = update ? value & ~(1u << 31) : value;
             if (update) {
-                // A duty counts when the channel is switched on, as a Pi has shown, and later only with FIFO_POP_MASK and an update: whether RP1 asks for both is not known
+                // A duty counts when the channel is switched on, as on a Pi, and later only with FIFO_POP_MASK and an update: whether RP1 asks for both is not known
                 const bool on = !(board->taken[0x00] & 1 << 3) && (value & 1 << 3);
                 const uint32_t duty = on || (board->values[pwm][0x44] & 1 << 8) ? board->values[pwm][0x50] : board->taken[0x50];
                 board->taken = board->values[pwm];
@@ -228,6 +228,34 @@ struct Board {
         }
         XCTAssertEqual(control.update(40'000, kRunning), 64u);
     }
+}
+
+/// It is known from the first look on that says anything of a fan, and one that has turned once is there for good.
+- (void)testWhetherThereIsAFan
+{
+    using Presence = FanControl::Presence;
+    FanControl nobody;
+    XCTAssert(nobody.presence() == Presence::unknown);
+    nobody.update(45'000, FanControl::kFastest + 1);            // a dead link says nothing of a fan
+    XCTAssert(nobody.presence() == Presence::unknown);
+    nobody.update(45'000, 0);
+    XCTAssert(nobody.presence() == Presence::no);
+    nobody.update(45'000, FanControl::kFastest + 1);
+    XCTAssert(nobody.presence() == Presence::no);
+    nobody.update(45'000, FanControl::kFastest);                // plugged in, or started late
+    XCTAssert(nobody.presence() == Presence::yes);
+
+    FanControl fails;
+    fails.update(kNoTemperature, 1);                            // the temperature has no say in it
+    XCTAssert(fails.presence() == Presence::yes);
+    for (uint32_t rpm : { 0u, FanControl::kFastest + 1, 0u }) {
+        fails.update(45'000, rpm);
+        XCTAssert(fails.presence() == Presence::yes, @"%u", rpm);
+    }
+    FanControl hot;
+    hot.update(kNoTemperature, 0);
+    XCTAssert(hot.presence() == Presence::no);
+    XCTAssert(int(Fault::none) == 0 && int(Fault::noTemperature) == 1 && int(Fault::badTemperature) == 2 && int(Fault::noRotation) == 3 && int(Fault::badRotation) == 4, "others read them");
 }
 
 - (void)testAFaultDuringTheRecoveryStartsItAgain

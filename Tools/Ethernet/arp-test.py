@@ -136,7 +136,7 @@ if __name__ == "__main__":
         raise SystemExit("KERNEL=<file> belongs to `given` or `early`; `given` needs it, and each of these two is alone")
     net.build("arp.c")
     if not {"given", "early"} & set(kinds) and not fault(bytearray(open(OUT + "/kc.development", "rb").read())):
-        print("this kernel does not have the fault, as that of github.com/pitayaOS/xnu since December 2026: it is held to what is asked of a corrected one, as it is")
+        print("this kernel does not have the fault, as that of github.com/pitayaOS/xnu: it is held to what is asked of a corrected one, as it is")
         kinds = list(dict.fromkeys("given" if kind in ("as-is", "corrected") else kind for kind in kinds))
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
         texts = list(pool.map(run, kinds))

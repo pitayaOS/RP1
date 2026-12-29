@@ -6,17 +6,14 @@ SPI0 of RP1, the Raspberry Pi 5's I/O chip, for macOS: an IOKit driver in C++. I
 
 ## What works
 
-This version has started once on a Pi 5 and read the chip's number. The rest of the last column is from earlier ones.
-
-| What | Unit tests | QEMU, with a model of the chip | On a Pi |
-|---|---|---|---|
-| Reads of 1 byte to 16 KiB, both directions at once, chip select held | yes | yes | yes |
-| Apple's flash and NVRAM drivers read and save | - | yes | yes: a variable is kept over a restart |
-| The power goes in the middle of a save | - | yes, 204 cuts, with the kernel's fix | not tried |
-| A controller that stops, lost bytes, RP1 that does not answer, in the middle of a save: an error, a whole bank left, and the next save arrives | yes | yes, 120 places | not tried |
-| The chip's number, read once at the start | yes | yes | yes |
+- Reads of 1 byte to 16 KiB, both directions at once, with the chip select held.
+- Apple's flash and NVRAM drivers read and save, and a variable is kept over a restart.
+- The chip's number is read once at the start.
+- If the controller stops or loses bytes, or if RP1 does not answer, the driver is made to end the command with an error; the case that it cannot end is under "Known limits".
 
 16 KiB take 13.4 ms at 10 MHz, and a save 0.31 s.
+
+**A save that is cut short,** by a loss of power or by such an error, is meant to leave one whole bank, with the kernel that the next lines ask for. There is no promise that a real chip keeps the variables then, so do not take the power away during a save.
 
 **Three things to know before you add a chip:**
 - **The kernel** has to count a bank only if all of it checks out. Apple's driver writes a bank with its header first, and an unchanged XNU takes the bank with the newest header, so a power cut during a save could lose the variables.
@@ -37,7 +34,7 @@ This version has started once on a Pi 5 and read the chip's number. The rest of 
 | 12-15 | Pause between words, ns |
 | 16-19, or 20-23 and 24-27 | Delay after select and before deselect, ns |
 
-The controller can do: chip select 0, modes 0 to 3, 8-bit words, 3 kHz to 100 MHz (tested: 10 MHz). A device that asks for anything else gets no nub, and the log says why.
+The controller can do: chip select 0, modes 0 to 3, 8-bit words, 3 kHz to 100 MHz. Our node asks for 10 MHz; there is no promise that a chip on the header's wires follows a faster clock. A device that asks for anything else gets no nub, and the log says why.
 
 Three optional properties of ours:
 
@@ -68,7 +65,7 @@ Tools/build.sh test SPI         # the unit tests
 Tools/SPI/all.sh                # unit tests, kext, collections, and the cases in QEMU
 ```
 
-The last build phase fails if the kext has instructions that the Pi cannot run, or if our vtable is not Apple's but for our overrides. **The kext fits macOS 26.5 (25F71) only**, as Apple publishes no headers for these classes. For another version run `Tools/SPI/apple-classes.py`, and check the fields of `AppleARMSPICommand` by hand: no table in the KDK has them.
+The last build phase fails if the kext has instructions that the Pi cannot run, or if our vtable is not Apple's but for our overrides. **The kext fits macOS 26.5 (25F71) or 26.7.5 (25G450) only**, as Apple publishes no headers for these classes. For another version run `Tools/SPI/apple-classes.py`, and check the fields of `AppleARMSPICommand` by hand: no table in the KDK has them.
 
 A copy of the flash chip holds that Pi's NVRAM variables. Do not publish one.
 

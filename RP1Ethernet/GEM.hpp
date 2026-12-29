@@ -287,7 +287,7 @@ public:
                 start();
         } else if (waiting()) {
             // A start is lost if the GEM has already read the descriptor, still empty, and has not stopped yet. It stops then with a packet waiting.
-            // On a Pi neither its status nor its event "used bit read" was a sure sign of that. But each packet that went out brings us here, the
+            // On a Pi neither its status nor its event "used bit read" is a sure sign of that. But each packet that went out brings us here, the
             // last one too, so the start is repeated while any wait. It does nothing where the GEM still sends, and costs no read.
             write(kControl, kRun | kSendStart);
         }

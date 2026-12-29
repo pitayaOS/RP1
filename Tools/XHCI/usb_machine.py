@@ -6,8 +6,8 @@
 
 **Requests that time out at the start.** Apple's driver repeats the reset of a USB 2 port until 50 ms are over. A real port needs 10 ms for
 each; QEMU ends each at once, so there are thousands, each an event. They fill the event ring, and QEMU drops what comes then, which can
-be a command's answer: one device fails and is enumerated anew, in about 5 of 100 boots on a busy Mac. USB 3 ports have no such reset;
-enumeration-test.py --usb3 shows none in 200 boots.
+be a command's answer: one device fails and is enumerated anew, in about 5 of 100 boots on a busy Mac. USB 3 ports have no such reset:
+enumeration-test.py --usb3 is without these.
 
 QEMU's controller is a PCIe device, which our kernel knows nothing about. So code in front of the boot stub does what the Pi's firmware
 does for RP1: it gives each controller its address and lets it send its interrupts as messages, edges at the GIC as on the board. Not
@@ -26,7 +26,7 @@ With every=True RP1's Ethernet, its SPI and the fan are below RP1 too, as on the
 drivers, if they are in the collection, have to say so and give up. The fan's registers and a sensor are memory, with 45.2 degrees and 2400
 rotations a minute in it, which is enough for its driver to run.
 
-Beside RP1's node there is `usb-old`, a controller as in a tree from before RP1. The driver has to say so and leave it alone."""
+Beside RP1's node there is `usb-old`, a controller that is not below it. The driver has to say so and leave it alone."""
 import os
 import re
 import shutil
@@ -108,8 +108,8 @@ def stub_prefix(more=()):
 
 def rp1_node(every=False, swapped=False, header=False, mac="02:00:00:00:00:01"):
     """RP1's node with the two controllers of DeviceTree/usb-rp1.dtsi in it, and no test devices. every: Ethernet, SPI
-    and the fan too. Two have other names, as the harness drops nodes named ethernet and fan. swapped: the controllers' bus-numbers exchanged. header: RP1Header's node too; "old": as it was
-    before the pins had their interrupt and there was a serial port; "free": UART0 and SPI0 are RP1Header's too, as the tree has no flash and says that the kernel has no console there."""
+    and the fan too. Two have other names, as the harness drops nodes named ethernet and fan. swapped: the controllers' bus-numbers exchanged. header: RP1Header's node too; "old": without
+    the pins' interrupt and without a serial port; "free": UART0 and SPI0 are RP1Header's too, as the tree has no flash and says that the kernel has no console there."""
     children = re.sub(r'\busb(\d)( \{|";)', r"xhci\1\2", open(f"{ROOT}/DeviceTree/usb-rp1.dtsi").read())  # the harness refuses usb0 and usb1
     children, found = re.subn(r"bus-number = <([01])>", lambda m: f"bus-number = <{1 - int(m[1])}>" if swapped else m[0], children)
     assert found == 2

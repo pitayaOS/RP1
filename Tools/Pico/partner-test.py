@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""partner-test.py [old partner.c]: test/partner-test.c with partner.c, on the Mac. Both processors go on in steps, the second one faster or slower than the first, so what they do to each other shows.
-ALSO=bugs: planted ones too. Not shown: the real chip's times. For these the program has the word "try"."""
+"""partner-test.py [<file>]: test/partner-test.c with partner.c, on the Mac. Both processors go on in steps, the second one faster or slower than the first, so what they do to each other shows.
+ALSO=bugs: planted ones too. Not shown: the real chip's times. For these the program has the word "try".
+<file>: a partner.c whose reader waits for the writer. Only the questions while SPI is on, and they have to hang, or this test sees nothing."""
 import os
 import subprocess
 import sys
@@ -36,7 +37,7 @@ if len(sys.argv) > 1:
     build(sys.argv[1], "-DOLD")
     code, said = run(0, 1, "whole")
     print(said, end="")
-    print("it hangs, as on the Pi" if code == 3 else f"FAILED: the old program does not hang here ({code})")
+    print("it hangs, as it has to" if code == 3 else f"FAILED: that program does not hang here ({code})")
     sys.exit(code != 3)
 
 

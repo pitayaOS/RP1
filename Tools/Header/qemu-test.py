@@ -4,7 +4,7 @@
 """qemu-test.py: RP1Header in macOS in QEMU. header-test.c (I2C1), gpio-test.c (the pins), serial-test.c (the serial ports), spi-test.c (SPI), pwm-test.c (PWM) and timed-test.c (signals with exact times) call it as apps do; i2c-plugin.cpp
 makes the controllers, their devices, the other end of the serial ports and the pins out of plain memory.
 
-Four starts side by side: a short one with the flash on its old node and a header node without the pins' interrupt, one with everything, and one in which the kernel has no console on UART0 and there is no flash at SPI0. It fails if a check in the guest fails, if the model saw something that hardware must not see, on a panic, or if a user client is left over.
+Four starts side by side: a short one with the flash on a node beside RP1's and a header node without the pins' interrupt, one with everything but the signals with exact times, one with those alone, and one in which the kernel has no console on UART0 and there is no flash at SPI0. It fails if a check in the guest fails, if the model saw something that hardware must not see, on a panic, or if a user client is left over.
 Not tested this way: the real controller, its time and its wires, what the pads do, and a user who is logged in at the screen. Needs Tools/build.sh, a disk with macOS (guest.py)
 and Homebrew's glib. COLLECTION: one that is built already. ONLY="gpio-test noise": one start with this call and no other; its log is build/logs/header-only.log, or with NAME=x build/logs/x.log, so that two can run side by side. SERIES=x: all files and logs of a whole run
 have this in their names, so that two whole runs can go at once (24 and 54 MHz). PLUGIN=<path>: another build of the plugin for the starts without exact times, as the one for x86-64 Linux,
@@ -118,7 +118,7 @@ if "ONLY" in os.environ:
     print("ok" if good else f"FAILED, see build/logs/{only}.log")
     sys.exit(not good)
 
-# With the flash still on its old node beside RP1's, whose pins no device below RP1 names: so without RP1's own SPI, Ethernet and fan. Its other old name, nvram-flash, goes the same way
+# With the flash on a node `spi0` beside RP1's, whose pins no device below RP1 names: so without RP1's own SPI, Ethernet and fan. The other name for it, nvram-flash, goes the same way
 # in the driver, but the harness takes such a node out of the tree
 STARTS = {
     "header-old": ("./header-test flash spi0; ./gpio-test noedges", dict(header="old", every=False, others=[OLD_FLASH])),
@@ -155,7 +155,7 @@ report = re.search(r"I2C model: report 78 of the pins: interrupts (\d+), edges o
 if not report or not 1000 < int(report[1]) < 200_000:
     problems.append("the pins' interrupts: " + (report[0] if report else "no report"))
 if not re.search(r"T: header-test: 1 ok, 0 failed", old) or not re.search(r"T: gpio-test: 3 ok, 0 failed", old) or "panic(" in old:
-    problems.append(f"the old nodes, see build/logs/header-old{SERIES}.log")
+    problems.append(f"the start with the flash beside RP1, see build/logs/header-old{SERIES}.log")
 if "a pin pauses after 2000 edges a second" not in text:
     problems.append("the lower limit for edges did not arrive")
 for name, start, reports in ("console", text, 1), ("free", free, 2):

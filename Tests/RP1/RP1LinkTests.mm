@@ -39,7 +39,7 @@ struct Board {
     struct Line { bool enabled, test, iackEnabled, held, up, before; } lines[RP1Chip::kLines] = {};
     unsigned messages[RP1Chip::kLines] = {}, lost = 0;
 
-    /// The state as it was read on a Pi, but for bus mastering, which was on there, and the devices, which ran.
+    /// The state as read on a Pi, but for bus mastering, which is on there, and the devices, which run there.
     Board()
     {
         auto &b = values[bridge];                   // RP1's configuration space, from 0x8000

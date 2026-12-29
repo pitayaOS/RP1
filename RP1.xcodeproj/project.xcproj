@@ -393,7 +393,7 @@
         "MODULE_NAME": "io.xcr.RP1Fan",
         "MODULE_START": "0",
         "MODULE_STOP": "0",
-        "MODULE_VERSION": "1.8.2",
+        "MODULE_VERSION": "1.8.3",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",

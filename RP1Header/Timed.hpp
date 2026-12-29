@@ -9,7 +9,7 @@
 //
 //  A call is a row of pieces: a reset, or one bit. Interrupts are off only from an edge that starts a sensor's clock until its last moment that counts, 15 us at most by the sheet, and
 //  while the line rises after a reset; never while 1-Wire is low for a 0 or a reset: that may be late by 60 us and more. But the thread keeps its processor then, and until a reset is
-//  answered, 0.6 ms at most: put aside for some milliseconds, it would leave the line low, and a sensor takes that for a reset (seen on a Pi with all processors busy). Each piece is measured, from before its first access until the last one has arrived. Whatever
+//  answered, 0.6 ms at most: put aside for some milliseconds, as happens with all processors busy, it would leave the line low, and a sensor takes that for a reset. Each piece is measured, from before its first access until the last one has arrived. Whatever
 //  took longer than the sheet allows ends the call as kTimedLate, and what was seen in it is not given out.
 //
 //  Nothing here depends on the kernel. A host has now(), nanoseconds, never before all accesses until then have arrived nor after those that follow; rest(), a moment of waiting; and

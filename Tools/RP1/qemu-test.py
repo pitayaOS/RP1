@@ -20,7 +20,7 @@ import qemu
 
 BASE, BRIDGE, TABLE, MIP = 0x42000000, 0x42400000, 0x42410000, 0x42420000  # RAM that neither the harness nor the kernel uses
 # A busy Mac stops QEMU's cores for longer than the 48 ms after which the kernel takes a spinlock for dead. Three seconds are enough to
-# tell the two apart: 37 of 200 boots under load panicked without this, none of 200 with it.
+# tell the two apart: without this about one boot in five panics under load.
 ARGS = "cpus=4 slto_us=3000000 tlto_us=3000000"
 PRODUCTS = "build/xcode/Build/Products/Release/"
 LOG, TEST = "RP1: ", "RP1Test: "

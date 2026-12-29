@@ -91,7 +91,7 @@ def main():
     print(f"arrived: {len(came)} packets whole, {'in order' if order else 'NOT IN ORDER'}, {len(strange)} places with something else, {packets - len(came)} missing")
     if status != "0":
         print("exit status", status)
-    # Of the short ones none counts as whole, with any version of the driver: QEMU's sound device throws packets of another size away. That macOS and the driver take them is what can be seen here
+    # Of the short ones none counts as whole, whatever the driver does: QEMU's sound device throws packets of another size away. That macOS and the driver take them is what can be seen here
     ok = re.search(r": 960 packets, .*, 0 requests failed", short) and status == "0" and len(came) == whole and order and not strange and whole >= packets * 0.95
     print("ok" if ok else "FAILED")
     sys.exit(not ok)

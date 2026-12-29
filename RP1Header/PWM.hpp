@@ -37,7 +37,7 @@ constexpr uint32_t kGlobal = 0x00, kUpdate = 1u << 31, kRaw = 0x54;
 constexpr uint32_t reloaded(uint32_t channel) { return 1u << (5 + channel); }
 constexpr uint32_t control(uint32_t channel) { return 0x14 + 16 * channel; }
 constexpr uint32_t range(uint32_t channel) { return 0x18 + 16 * channel; }
-constexpr uint32_t rangeOf(uint32_t ticks) { return ticks - 1; }       // the counter goes from 0 up to the range, and that tick is one of the cycle too (seen on a Pi)
+constexpr uint32_t rangeOf(uint32_t ticks) { return ticks - 1; }       // the counter goes from 0 up to the range, and that tick is one of the cycle too
 constexpr uint32_t ticksOf(uint32_t range) { return range == ~0u ? range : range + 1; }
 constexpr uint32_t phase(uint32_t channel) { return 0x1c + 16 * channel; }
 constexpr uint32_t duty(uint32_t channel) { return 0x20 + 16 * channel; }

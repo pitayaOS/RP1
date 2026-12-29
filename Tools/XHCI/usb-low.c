@@ -7,7 +7,7 @@
 //
 // Only the standard request GET_STATUS, two bytes, as in rp1check: nothing is written to a device, and none is opened or reset. macOS gives the controller the address in the caller's own page for it, and never
 // answers it from memory, as it does for descriptors; usb-low-test.py shows both by QEMU's trace. This is the one way on which RP1 meets scattered pages: the controllers' rings and all of Ethernet's
-// memory are single physical pieces, which the kernel never takes from the low memory. The other direction, from low pages to a device, is not tried.
+// memory are single physical pieces, which the kernel never takes from the low memory. This program says nothing of the other direction, from low pages to a device.
 // Ends with 0: right; 1: something was WRONG; 3: NO RESULT, no low page or no device took part.
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOCFPlugIn.h>
