@@ -1,0 +1,125 @@
+#!/usr/bin/env python3
+# Copyright 2026 Alex Garcia
+# SPDX-License-Identifier: Apache-2.0
+"""planted-bugs.py: do the fan's unit tests find mistakes in what an app's curve brought? Plants one bug after the other in a copy of FanControl.hpp or FanCurve.hpp and runs the tests: each has to be found, and the code
+as it is has to pass. Needs no Pi and no QEMU."""
+import concurrent.futures, pathlib, shutil, subprocess, sys, tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+BUGS = [
+    ("the app's speed counts alone", "app > lowest ? app : lowest;", "app;"),
+    ("the lowest counts alone", "app > lowest ? app : lowest;", "lowest;"),
+    ("the lower speed counts", "app > lowest ? app : lowest;", "app < lowest ? app : lowest;"),
+    ("the fan is never slower than our own", "app > lowest ? app : lowest;", "app > own ? app : own;"),
+    ("our own curve is the lowest too", "!hasCurve() ? own :", "!hasCurve() ? lowest :"),
+    ("the lowest curve's step stands still without an app", "const uint32_t lowest = follow(kLowest, kLowestCount, _lowestStep, temperature);", "const uint32_t lowest = hasCurve() ? follow(kLowest, kLowestCount, _lowestStep, temperature) : 0;"),
+    ("the lowest shares our own step", "_lowestStep, temperature)", "_step, temperature)"),
+    ("only a faster speed is the app's doing", "_appAsked = speed != own;", "_appAsked = speed > own;"),
+    ("our own speed is the app's doing", "_appAsked = speed != own;", "_appAsked = hasCurve();"),
+    ("the lowest is full speed only at 80", "{ 75'000, kFull }", "{ 80'000, kFull }"),
+    ("an app is told our own as the lowest", "write(look.lowest, FanControl::kLowest);", "write(look.lowest, FanControl::kSteps);"),
+    ("our own step stands still beside an app's curve", "const uint32_t own = follow(kSteps, kStepCount, _step, temperature);", "const uint32_t own = hasCurve() ? kSteps[_step].speed : follow(kSteps, kStepCount, _step, temperature);"),
+    ("the two share a step", "follow(_app.steps, _app.count, _appStep, temperature)", "follow(_app.steps, _app.count, _step, temperature)"),
+    ("no upper limit for a speed", " || step.speed > kFull)", ")"),
+    ("the limit is one too high", "step.speed > kFull)", "step.speed > kFull + 1)"),
+    ("no lower limit for a speed", "step.speed < kSteps[0].speed || ", ""),
+    ("a count of 0 is valid", "curve.count == 0 || curve.count > kMostSteps", "curve.count > kMostSteps"),
+    ("a count of 9 is valid", "curve.count > kMostSteps", "curve.count > kMostSteps + 1"),
+    ("the first step may be anywhere", " || curve.steps[0].from != 0)", ")"),
+    ("places without a step are not looked at", "if (step.from != 0 || step.speed != 0) {", "if (false) {"),
+    ("the temperature there is not looked at", "step.from != 0 || step.speed != 0", "step.speed != 0"),
+    ("the speed there is not looked at", "step.from != 0 || step.speed != 0", "step.from != 0"),
+    ("no last temperature", "step.from > kLatest || ", ""),
+    ("as near as the hysteresis is allowed", ".from <= kHysteresis", ".from < kHysteresis"),
+    ("the order of the temperatures is not looked at", "step.from <= curve.steps[i - 1].from || ", ""),
+    ("slower when it is warmer is allowed", "\n                                 || step.speed < curve.steps[i - 1].speed", ""),
+    ("the same speed twice is not allowed", "step.speed < curve.steps[i - 1].speed", "step.speed <= curve.steps[i - 1].speed"),
+    ("a bad curve leaves the old one", "            _app.count = 0;\n            return curve == nullptr;", "            return curve == nullptr;"),
+    ("a bad curve is reported as good", "return curve == nullptr;", "return true;"),
+    ("the same curve begins anew", "if (!isSame(*curve)) {", "if (true) {"),
+    ("another curve goes on where the old one was", "            _appStep = 0;\n", ""),
+    ("another speed is not noticed", " && curve.steps[i].speed == _app.steps[i].speed", ""),
+    ("another temperature is not noticed", "curve.steps[i].from == _app.steps[i].from && ", ""),
+    ("another count is not noticed", "bool same = curve.count == _app.count;", "bool same = _app.count > 0;"),
+    ("a curve with which the fan stalls stays", "                _app.count = 0;                         // or it", "                // or it"),
+    ("nobody is told of it", "                _stalled = true;\n", ""),
+    ("every fault ends the curve", "_fault == Fault::noRotation && _appAsked", "_appAsked"),
+    ("a stall at our own speed ends the curve", "_fault == Fault::noRotation && _appAsked", "_fault == Fault::noRotation"),
+    ("a stall at the full speed after a fault ends the curve", "            _appAsked = false;\n", ""),
+    ("told for ever", "        _stalled = false;\n        if", "        if"),
+    ("setting a curve ends the full speed after a fault", "        _stalled = false;\n        if", "        _stalled = false;\n        _recovery = 0;\n        if"),
+    ("the hysteresis is gone", "temperature < steps[step].from - kHysteresis", "temperature < steps[step].from"),
+    ("a step begins too late", "temperature >= steps[step + 1].from", "temperature > steps[step + 1].from"),
+    # Whose curve: FanCurve.hpp
+    ("a closed connection still sets", "if (!client.open) {", "if (false) {"),
+    ("a bad curve leaves the caller's old one", "            reset(client);\n            return Result::bad;", "            return Result::bad;"),
+    ("a bad curve ends anybody's", "            reset(client);\n            return Result::bad;", "            drop();\n            return Result::bad;"),
+    ("anybody ends the curve", "if (_owner == &client) {\n            drop();", "if (_owner != nullptr) {\n            drop();"),
+    ("a close leaves the curve", "        reset(client);\n        client.open = false;", "        client.open = false;"),
+    ("a close leaves the connection open", "        client.open = false;\n", ""),
+    ("a close leaves the place taken", "place = place == &client ? nullptr : place;", "(void)place;"),
+    ("the first one counts, not the last", "        _owner = &client;", "        _owner = _owner != nullptr ? _owner : &client;"),
+    ("a new curve is not told to the timer", "        _stalled = false;\n        _number++;", "        _stalled = false;"),
+    ("the end of a curve is not told to the timer", "        _owner = nullptr;\n        _number++;", "        _owner = nullptr;"),
+    ("the stall outlasts the next curve", "        _stalled = false;\n        _number++;", "        _number++;"),
+    ("a stall ends a curve that was not tried", "_owner != nullptr && number == _number", "_owner != nullptr"),
+    ("a stall without a curve is told", "_owner != nullptr && number == _number", "number == _number"),
+    ("a stall is not told", "            drop();\n            _stalled = true;", "            drop();"),
+    ("`reserved` is not looked at", "curve.reserved == 0 && ", ""),
+    ("one connection too many", "all < kMost ", "all <= kMost "),
+    ("no limit for one task", " && own < kMostOfOne", ""),
+    ("one too many for one task", "own < kMostOfOne", "own <= kMostOfOne"),
+    ("the curve of another is shown as mine", "_owner == &client ? kFanMine", "_owner != nullptr ? kFanMine"),
+    ("an old curve is shown", "        if (_owner != nullptr) {\n            look.set = _set;\n        }", "        look.set = _set;"),
+    ("no lower limit is shown", "        write(look.lowest, FanControl::kLowest);\n", ""),
+    ("the rest of the answer is not cleared", "        look = {};\n", ""),
+]
+
+
+def plant(number: int) -> tuple[int, bool, str]:
+    developer = pathlib.Path(subprocess.run(["xcode-select", "-p"], capture_output=True, text=True, check=True).stdout.strip())
+    platform = developer / "Platforms/MacOSX.platform/Developer"
+    with tempfile.TemporaryDirectory() as name:
+        folder = pathlib.Path(name)
+        shutil.copytree(ROOT / "RP1Fan", folder / "RP1Fan")
+        shutil.copytree(ROOT / "Tests/Fan", folder / "Tests/Fan")
+        if number >= 0:
+            _, old, new = BUGS[number]
+            path = next((path for path in (folder / "RP1Fan" / file for file in ("FanControl.hpp", "FanCurve.hpp")) if old in path.read_text()), folder / "RP1Fan/FanControl.hpp")
+            text = path.read_text()
+            if text.count(old) != 1:
+                return number, False, f"cannot be planted: {text.count(old)} places"
+            path.write_text(text.replace(old, new))
+        contents = folder / "T.xctest/Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Info.plist").write_text('<plist version="1.0"><dict><key>CFBundleExecutable</key><string>T</string><key>CFBundleIdentifier</key><string>t.fan</string></dict></plist>')
+        built = subprocess.run(["clang++", "-std=gnu++23", "-O1", "-fobjc-arc", "-fsanitize=undefined,address", "-fno-sanitize-recover=undefined", "-Wno-sign-compare", "-bundle", "-F", platform / "Library/Frameworks",
+                                "-L", platform / "usr/lib", "-framework", "XCTest", "-framework", "Foundation", f"-Wl,-rpath,{platform}/Library/Frameworks", f"-Wl,-rpath,{platform}/usr/lib",
+                                "-o", contents / "MacOS/T", folder / "Tests/Fan/FanTests.mm"], capture_output=True, text=True)
+        if built.returncode:
+            return number, False, "does not build: " + built.stderr[:400]
+        library = subprocess.run(["clang", "-print-file-name=libclang_rt.asan_osx_dynamic.dylib"], capture_output=True, text=True, check=True).stdout.strip()
+        try:
+            result = subprocess.run([developer / "usr/bin/xctest", folder / "T.xctest"], capture_output=True, text=True, errors="replace", timeout=120, env={"DYLD_INSERT_LIBRARIES": library})
+        except subprocess.TimeoutExpired:
+            return number, False, "never ends"
+        output = result.stdout + result.stderr
+        failed = sorted({line.split("]")[0].split(" ")[-1] for line in output.splitlines() if ": error: -[" in line})
+        return number, result.returncode == 0 and "Executed" in output, ", ".join(failed) or f"exit {result.returncode}"
+
+
+def main() -> int:
+    _, passed, what = plant(-1)
+    print(f"as it is: {'passes' if passed else 'FAILS: ' + what}", flush=True)
+    bad = int(not passed)
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        for number, passed, what in pool.map(plant, range(len(BUGS))):
+            fault = passed or "cannot be planted" in what or "does not build" in what
+            bad += fault
+            print(f"{'NOT FOUND' if passed else 'FAULT' if fault else 'found'}: {BUGS[number][0]}{'' if passed else ' (' + what + ')'}", flush=True)
+    print(f"{len(BUGS)} bugs planted, {bad} faults")
+    return bad != 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

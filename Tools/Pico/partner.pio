@@ -1,0 +1,92 @@
+; Copyright 2026 Alex Garcia
+; SPDX-License-Identifier: Apache-2.0
+; partner.pio: an SPI device that answers with the byte before, inverted, and with 0xa5 at first; a watch on the clock; and a meter for PWM.
+; Pins from the first on: data in, chip select, clock. The clock is turned round before it gets here if it rests high, so modes 2 and 3 are 0 and 1.
+; Tools/Pico/pio-test.py runs these against a master, cycle by cycle. A PIO holds 32 instructions: one of the first two, gate and rests are there together.
+
+; The only one that ever makes data out an output: while the chip select is low, and by itself, so that nobody has to be quick when it rises.
+.program gate
+    wait 1 pin 1
+    set pindirs, 0
+    wait 0 pin 1
+    set pindirs, 1
+
+; The clock's first edge takes a bit (modes 0 and 2). The first bit is there with the chip select.
+.program first_edge
+    pull block                  ; 0xa5, at the top
+    wait 0 pin 1
+    set x, 6
+.wrap_target
+bit:
+    out pins, 1
+    wait 1 pin 2
+    in pins, 1
+    wait 0 pin 2
+    jmp x-- bit
+    out pins, 1
+    wait 1 pin 2
+    in pins, 1
+    in null, 24                 ; the byte to the top
+    mov osr, ~isr               ; the next answer, long before its first edge
+    push noblock
+    set x, 6
+    wait 0 pin 2
+.wrap
+
+; The second edge takes it (modes 1 and 3)
+.program second_edge
+    pull block
+    wait 0 pin 1
+    set x, 6
+.wrap_target
+bit:
+    wait 1 pin 2
+    out pins, 1
+    wait 0 pin 2
+    in pins, 1
+    jmp x-- bit
+    wait 1 pin 2
+    out pins, 1
+    wait 0 pin 2
+    in pins, 1
+    in null, 24
+    mov osr, ~isr
+    push noblock
+    set x, 6
+.wrap
+
+; How long the clock rests in the middle of a transfer: what is more than twice y cycles is told, in pairs of cycles beyond that. The jump pin is the clock.
+.program rests
+again:
+    wait 1 pin 2
+    wait 0 pin 2
+    mov x, y
+short:
+    jmp pin again
+    jmp x-- short
+    mov x, ~null
+long:
+    jmp pin over
+    jmp x-- long
+over:
+    mov isr, ~x
+    push noblock
+    jmp again
+
+; For how long the jump pin is high, then for how long it is low, and so on: 2 n + 3 cycles, then 2 m + 4. No cycle is lost between them, so the sum is the time.
+; The first two are not whole.
+.program meter
+    mov x, ~null
+high:
+    jmp x-- on
+on:
+    jmp pin high
+    mov isr, ~x
+    push noblock
+    mov x, ~null
+low:
+    jmp pin up
+    jmp x-- low
+up:
+    mov isr, ~x
+    push noblock

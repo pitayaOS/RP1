@@ -1,0 +1,14 @@
+            // RP1's Ethernet as a child of RP1's node, for RP1Ethernet.kext.
+            ethernet {
+                name = "ethernet";
+                device_type = "ethernet";
+                compatible = "raspberrypi,rp1-gem";
+                replaces = "ethernet";
+                reg = <0x100000 0x4000  0x104000 0x30  0xd4020 0x8>;    // the GEM; ETH_CFG; GPIO 32, the PHY's reset
+                clocks = <0x68 1>;                                      // clk_eth, 125 MHz, undivided
+                pins = <32 0xf09f 0x56>;                                // high: no reset
+                interrupts = <6 1>;                                     // a level
+                interrupt-parent = <0x3>;
+                needs-dma;
+                local-mac-address = [00 00 00 00 00 00];                // FILL
+            };

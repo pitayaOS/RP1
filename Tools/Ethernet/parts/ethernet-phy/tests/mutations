@@ -1,0 +1,27 @@
+kHold = 5000 => kHold = 1
+kBeforeFirstAccess = 1000 => kBeforeFirstAccess = 10
+kLongestReset = 500000 => kLongestReset = 600000
+kLongestReset = 500000 => kLongestReset = 400000
+|| control & kControlReset) => )
+return bus.phyRead(kControl, control) && bus.phyRead(kControl, control); => return true;
+|| offer == kNobody) => )
+marked = offer == kMark; => marked = false;
+marked = offer == kMark; => marked = true;
+return before ? Reset::done : Reset::unknown; => return Reset::done;
+|| after) => )
+!waitUntilReady(bus, clock, waited, after) || after => after
+return high != 0 && high != kNobody; => return high != kNobody;
+return high != 0 && high != kNobody; => return high != 0;
+| kMiscellaneousReceiveDelay) => )
+kMiscellaneousReceiveDelay = 0x0100 => kMiscellaneousReceiveDelay = 0x0300
+| kClockTransmitDelay) => )
+(value & kMiscellaneousKept) => 0
+(value & kClockKept) => 0
+if (identifier >> 10 == kBroadcom) { => {
+kControlNegotiate | kControlRestart); => kControlNegotiate);
+kAuxiliaryStatus, status) || status == kNobody) => kAuxiliaryStatus, status))
+if (status & kStatusUp && mode.megabits) { => if (mode.megabits) {
+status & kStatusNegotiated && => 
+== kStatusPauseBoth; => != 0;
+link.pause = mode.fullDuplex && => link.pause =
+    link = Link(); =>

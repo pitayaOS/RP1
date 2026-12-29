@@ -1,0 +1,10 @@
+            // The fan connector below RP1's node, for RP1Fan.kext on a nub of RP1. PWM1, GPIO45's registers, its pad.
+            // The sensor is in the BCM2712, hence its physical address; without the property the kext uses the same one.
+            fan {
+                name = "fan";
+                compatible = "raspberrypi,pi5-fan";
+                replaces = "fan";
+                reg = <0x9c000 0x4000  0xd8058 0x8  0xf8030 0x4>;
+                clocks = <0x88 1  0x8c 0  0x84 0x840>;          // clk_pwm1: offset, value; RP1 writes them
+                temperature-registers = <0x7d542000 0x10 0x1000 0x0>;
+            };

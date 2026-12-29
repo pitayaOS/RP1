@@ -1,0 +1,138 @@
+//
+//  RP1Fan.hpp
+//  RP1Fan
+//
+//  Copyright 2026 Alex Garcia
+//  SPDX-License-Identifier: Apache-2.0
+//
+//  The Raspberry Pi 5's fan, by the temperature of its processor. Fan.hpp has the registers, FanControl.hpp the speeds; this class
+//  calls them every two seconds and shows the result in the registry:
+//
+//    Temperature         thousandths of a degree, 0 if it cannot be read
+//    FanLevel            the speed asked for, of 255
+//    FanRPM              the speed that the fan reported just before FanLevel was set
+//    FanFault            why the fan is at full speed, or "none"
+//    FanCurve            "app" if an app's curve is in force, else "own"
+//
+//  FanCalls.h has the calls with which an app sets a curve, FanCurve.hpp whose curve counts.
+//
+//  It runs only on a nub of the driver RP1 (the provider has the property `rp1-nub`), which hands it its registers and has set its
+//  clock.
+//
+//  The firmware leaves the fan standing still. So nothing but the fan's own registers can keep start() from switching it on; without the
+//  sensor the driver runs on, at full speed. The fan is at full speed from start() to the first update, and again from stop(), a halt, a restart or a panic on.
+//  All that only if RP1 answers: if not, the fan stays as it was, and the log says so.
+//
+
+#ifndef RP1Fan_hpp
+#define RP1Fan_hpp
+
+#include <IOKit/IOMemoryDescriptor.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOUserClient.h>
+#include <IOKit/IOWorkLoop.h>
+#include <libkern/c++/OSSharedPtr.h>
+#include "Fan.hpp"
+#include "FanCurve.hpp"
+
+/// Device memory, mapped uncached. Without a map it reads as 0, which for the sensor means that there is no temperature.
+class DeviceRegisters
+{
+public:
+    explicit DeviceRegisters(const OSSharedPtr<IOMemoryMap> &map)
+        : _base(map ? reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress()) : nullptr) { }
+    uint32_t read(uint32_t offset) const { return _base ? *reinterpret_cast<volatile uint32_t *>(_base + offset) : 0; }
+    void write(uint32_t offset, uint32_t value) const
+    {
+        if (_base) {
+            *reinterpret_cast<volatile uint32_t *>(_base + offset) = value;
+        }
+    }
+
+private:
+    volatile uint8_t *_base;
+};
+
+class RP1Fan : public IOService
+{
+    OSDeclareDefaultStructors(RP1Fan)
+
+public:
+    bool init(OSDictionary *properties = nullptr) override;
+    bool start(IOService *provider) override;
+    bool willTerminate(IOService *provider, IOOptionBits options) override;
+    void stop(IOService *provider) override;
+    void free() override;
+    IOReturn newUserClient(task_t task, void *security, UInt32 type, OSDictionary *properties, IOUserClient **handler) override;
+    IOReturn callPlatformFunction(const OSSymbol *name, bool wait, void *priority, void *type, void *details, void *unused) override;
+
+    /// The curves, with their lock. Never from a halt or a panic, which take no lock.
+    template <class Work>
+    auto withCurves(Work work)
+    {
+        IOLockLock(_lock);
+        const auto result = work(_curves);
+        IOLockUnlock(_lock);
+        return result;
+    }
+    /// Whether a curve can count at all.
+    bool takesCurves() const { return _ready && !_fan->isHeld(); }
+    /// The calls end, as the driver does.
+    void end() { _ready = false; }
+
+private:
+    enum : unsigned { kPWM, kPin, kPad, kMonitor, kBlocks };
+    static constexpr uint32_t kMilliseconds = 2000;
+
+    bool mapRegisters(IOService *provider);
+    bool startTimer();
+    void update(IOTimerEventSource *);
+    const char *doesNotFollow() const;
+
+    OSSharedPtr<IOMemoryMap> _maps[kBlocks];
+    OSSharedPtr<IOWorkLoop> _workLoop;
+    OSSharedPtr<IOTimerEventSource> _timer;
+    Fan<DeviceRegisters> *_fan;
+    FanControl::Fault _fault;
+    uint32_t _speed;            ///< As last logged
+    bool _logAll;               ///< The boot argument rp1fan-log=1: a line for every update
+    bool _hot;
+    bool _tooFast;
+    bool _changed;                      ///< The speed, at the last look
+    bool _follows;              ///< As last logged: the fan does what it is told
+
+    IOLock *_lock;
+    CurveHolder _curves;        ///< With the lock
+    volatile bool _ready;       ///< From start() to the end
+    uint64_t _number;           ///< Of the curve that the fan has. Only the timer uses it, and the next two
+    bool _hasCurve;             ///< As last shown
+};
+
+/// One connection of an app. Its curve ends with it.
+class RP1FanUserClient : public IOUserClient
+{
+    OSDeclareDefaultStructors(RP1FanUserClient)
+
+public:
+    bool initWithTask(task_t task, void *security, UInt32 type, OSDictionary *properties) override;
+    bool start(IOService *provider) override;
+    bool willTerminate(IOService *provider, IOOptionBits options) override;
+    void stop(IOService *provider) override;
+    void free() override;
+    IOReturn clientClose() override;
+    IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *arguments, IOExternalMethodDispatch *dispatch, OSObject *target, void *reference) override;
+
+private:
+    static IOReturn interface(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
+    static IOReturn look(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
+    static IOReturn set(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
+    static IOReturn reset(OSObject *target, void *reference, IOExternalMethodArguments *arguments);
+    void close();
+
+    OSSharedPtr<RP1Fan> _fan;        // held: a call may still run when the driver has ended
+    CurveHolder::Client _client;
+    const void *_task;                          ///< Only to tell one from another
+};
+
+#endif /* RP1Fan_hpp */

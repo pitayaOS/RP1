@@ -1,0 +1,187 @@
+//
+//  FanControl.hpp
+//  RP1Fan
+//
+//  Copyright 2026 Alex Garcia
+//  SPDX-License-Identifier: Apache-2.0
+//
+//  How fast the fan turns: a speed from the temperature and from what the fan reports. Logic only, no registers and no kernel.
+//
+//  Nothing else cools the board, so there are two rules. The fan never stops. And whatever cannot be right means full speed, until
+//  everything has been right for a while.
+//
+//  An app may have a curve of its own instead of the driver's. It may be a slower one: many who want a curve want less noise. But below it
+//  is a third curve, the lowest: the higher of the two speeds counts, whatever the app's says. All three go on by themselves.
+//
+
+#ifndef FanControl_hpp
+#define FanControl_hpp
+
+#include <stdint.h>
+
+/// Thousandths of a degree Celsius.
+using Temperature = int32_t;
+constexpr Temperature kNoTemperature = INT32_MIN;
+
+class FanControl
+{
+public:
+    static constexpr uint32_t kFull = 255;              ///< Speeds are parts of 255
+
+    struct Step {
+        Temperature from;
+        uint32_t speed;
+    };
+    /// A quarter of full speed at least, then about a fifth more every 7 degrees. Full speed comes 10 degrees before 80, where the
+    /// firmware begins to slow the processor down.
+    static constexpr Step kSteps[] = { { 0, 64 }, { 50'000, 102 }, { 57'000, 153 }, { 64'000, 204 }, { 70'000, kFull } };
+    static constexpr unsigned kStepCount = sizeof(kSteps) / sizeof(kSteps[0]);
+    /// With an app's curve the fan is never slower than this. From 50 degrees on it is what Raspberry Pi gives its own fan for the Pi 5
+    /// (documentation, "Raspberry Pi 5 fans"); below that theirs stands still, and ours turns, or nobody could tell it from a broken one.
+    static constexpr Step kLowest[] = { { 0, 64 }, { 50'000, 77 }, { 60'000, 128 }, { 67'500, 179 }, { 75'000, kFull } };
+    static constexpr unsigned kLowestCount = sizeof(kLowest) / sizeof(kLowest[0]);
+    /// A step ends this much below where it began, so that the fan does not change its mind all the time.
+    static constexpr Temperature kHysteresis = 5'000;
+
+    /// What a running BCM2712 can have. Above, the curve would ask for full speed anyway; below, the sensor is wrong.
+    static constexpr Temperature kColdest = 0, kHottest = 125'000;
+    /// The Pi's own fan turns at 8000 rpm at most. A dead link to RP1 reads as ones.
+    static constexpr uint32_t kFastest = 20'000;
+    /// So many good updates in a row end the full speed after a fault. A fan that only starts at full speed would stall again at once.
+    static constexpr unsigned kRecovery = 15;
+
+    /// An app's curve: speeds from 64 to kFull that never fall, the first step from 0.
+    static constexpr unsigned kMostSteps = 8;
+    static constexpr Temperature kLatest = 85'000;
+    struct Curve {
+        uint32_t count;                                 ///< 0: none
+        Step steps[kMostSteps];
+    };
+
+    static constexpr bool isValid(const Curve &curve)
+    {
+        if (curve.count == 0 || curve.count > kMostSteps || curve.steps[0].from != 0) {
+            return false;
+        }
+        for (unsigned i = 0; i < kMostSteps; i++) {
+            const Step &step = curve.steps[i];
+            if (i >= curve.count) {
+                if (step.from != 0 || step.speed != 0) {
+                    return false;
+                }
+            } else if (step.speed < kSteps[0].speed || step.speed > kFull) {
+                return false;
+            } else if (i > 0 && (step.from > kLatest || step.from <= curve.steps[i - 1].from || step.from - curve.steps[i - 1].from <= kHysteresis
+                                 || step.speed < curve.steps[i - 1].speed)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// From the next update on; nullptr for none. False, and none, if it is not valid. The same one again changes nothing: it would
+    /// begin at its first step, and in the hysteresis that is a slower one.
+    bool setCurve(const Curve *curve)
+    {
+        _stalled = false;
+        if (curve == nullptr || !isValid(*curve)) {
+            _app.count = 0;
+            return curve == nullptr;
+        }
+        if (!isSame(*curve)) {
+            _app = *curve;
+            _appStep = 0;
+        }
+        return true;
+    }
+
+    bool hasCurve() const { return _app.count > 0; }
+    /// The fan stood still at a speed that only the app's curve brought about, so that curve is gone. Until the next setCurve().
+    bool stalled() const { return _stalled; }
+
+    enum class Fault : uint8_t { none, noTemperature, badTemperature, noRotation, badRotation };
+
+    /// The speed from now on.
+    uint32_t update(Temperature temperature, uint32_t rpm)
+    {
+        _fault = judge(temperature, rpm);
+        if (_fault != Fault::none) {
+            if (_fault == Fault::noRotation && _appAsked) {
+                _app.count = 0;                         // or it would stall again after each recovery
+                _stalled = true;
+            }
+            _appAsked = false;
+            _recovery = kRecovery;
+            return kFull;
+        }
+        const uint32_t own = follow(kSteps, kStepCount, _step, temperature);
+        const uint32_t lowest = follow(kLowest, kLowestCount, _lowestStep, temperature);
+        const uint32_t app = hasCurve() ? follow(_app.steps, _app.count, _appStep, temperature) : 0;
+        if (_recovery > 0) {
+            _recovery--;
+            return kFull;
+        }
+        const uint32_t speed = !hasCurve() ? own : app > lowest ? app : lowest;
+        _appAsked = speed != own;
+        return speed;
+    }
+
+    Fault fault() const { return _fault; }
+
+    static constexpr const char *describe(Fault fault)
+    {
+        switch (fault) {
+        case Fault::none: return "none";
+        case Fault::noTemperature: return "the temperature cannot be read";
+        case Fault::badTemperature: return "the temperature makes no sense";
+        case Fault::noRotation: return "the fan does not turn";
+        case Fault::badRotation: return "the fan's speed makes no sense";
+        }
+        return "unknown";
+    }
+
+private:
+    static uint32_t follow(const Step *steps, unsigned count, unsigned &step, Temperature temperature)
+    {
+        while (step + 1 < count && temperature >= steps[step + 1].from) {
+            step++;
+        }
+        while (step > 0 && temperature < steps[step].from - kHysteresis) {
+            step--;
+        }
+        return steps[step].speed;
+    }
+
+    bool isSame(const Curve &curve) const
+    {
+        bool same = curve.count == _app.count;
+        for (unsigned i = 0; same && i < curve.count; i++) {
+            same = curve.steps[i].from == _app.steps[i].from && curve.steps[i].speed == _app.steps[i].speed;
+        }
+        return same;
+    }
+
+    static constexpr Fault judge(Temperature temperature, uint32_t rpm)
+    {
+        if (temperature == kNoTemperature) {
+            return Fault::noTemperature;
+        }
+        if (temperature < kColdest || temperature > kHottest) {
+            return Fault::badTemperature;
+        }
+        if (rpm == 0) {
+            return Fault::noRotation;
+        }
+        return rpm > kFastest ? Fault::badRotation : Fault::none;
+    }
+
+    unsigned _step = 0, _lowestStep = 0;
+    unsigned _recovery = 0;
+    Curve _app = {};
+    unsigned _appStep = 0;
+    bool _appAsked = false;                             // the speed until now is not the one that our own curve asks for
+    bool _stalled = false;
+    Fault _fault = Fault::none;
+};
+
+#endif /* FanControl_hpp */

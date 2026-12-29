@@ -1,0 +1,58 @@
+if (waited >= 1000) => if (waited == 1)
+!(address[0] & 1) && => 
+|| (module >> 16 & 0xfff) != 7) => )
+if (rare & kOverrun) => if (false)
+write(kEvents, rare); => 
+write(kEvents, kOrdinary); => 
+const uint32_t rare = now & ~uint32_t(kOrdinary); => const uint32_t rare = now;
+found += count; => found += 1;
+controls[i], report => controls[0], report
+constexpr uint32_t kBatch = 16; => constexpr uint32_t kBatch = 1;
+|| found >= kSlots - 1) => || found > kSlots)
+            report.sendErrors += waiting(); => 
+            write(kControl, kRun | kSendStart); => 
+} else if (waiting()) { => } else if (waiting() > 3) {
+} else if (waiting()) { => } else {
+if (control & kSendFailed) => if (false)
+|| length > kLongestPacket || => ||
+kLongestPacket = 1518 => kLongestPacket = 1500
+| (slot == kSlots - 1 ? uint32_t(kSendWrap) : 0); => ;
+if (!link.megabits) => if (false)
+for (; address; address >>= 6) => for (; address; address >>= 5)
+waitWhile(kSendStatus, kSending, 2000); => 
+waitWhile(kStatus, kBusPending, 1000); => 
+            m_platform.delay(100); =>
+write(kControl, kManagementOn | (control & kSendOn) | kSendHalt); => 
+        m_platform.barrier();                                   // it reads the rings from here on => 
+        m_platform.barrier();                                   // the packet before the word that gives it away => 
+        m_platform.barrier();                                   // and that before the start => 
+if (++m_restarts > kMostRestarts) => if (false)
+                stop(); => m_running = false;
+        m_restarts = 0; => 
+if (control == kDead) => if (false)
+if (report.gone) { => if (false) {
+m_tail = m_head; => 
+return control != kDead && => return
+&& (control & kRun) == kRun; => ;
+m_head = m_tail = 0; => 
+refresh(packet, length); => 
+refresh(m_receiveBuffers.bytes, kBuffersSize); => 
+(last ? kReceiveWrap | kReceiveUsed : 0u) => (last ? uint32_t(kReceiveWrap) : 0u)
+while (found < kSlots) { => while (true) {
+| (before == kSlots - 1 ? uint32_t(kReceiveWrap) : 0); => ;
+(control & kWhole) != kWhole || => 
+!length || length > kBufferSize) => length > kBufferSize)
+|| length > kBufferSize) => )
+m_used.checkReceived ? Checked(control >> 22 & 3) : Checked::nothing => Checked(control >> 22 & 3)
+(said && !overruns ? 1 : overruns) => (said ? overruns : overruns)
+return answer != kDead; => return true;
+m_gap * 10 / 8 => (m_gap * 10 + 7) / 8
+kManagementClock = 6u << 18 => kManagementClock = 4u << 18
+kIgnoreIdleErrors = 1u << 30 => kIgnoreIdleErrors = 0
+| kDropWithoutBuffer | => |
+m_used = m_options; => 
+ringAddress(2 * kSlots) | 1); => ringAddress(0));
+write(kAddressLow + 8 * i, 0); => (void)i;
+write(kTypeMatch + 4 * i, 0); => 
+uint32_t(kSendWrap) : 0u), uint32_t(out >> 32)); => uint32_t(kSendWrap) : 0u), 0);
+empty() const { return !waiting(); } => empty() const { return waiting() < 2; }

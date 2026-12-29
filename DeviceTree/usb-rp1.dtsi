@@ -1,0 +1,27 @@
+            // RP1's two USB controllers as children of RP1's node, for RP1XHCI.kext. Apple's
+            // driver uses three event rings, each with an interrupt: 0 for the controller and its ports, 1 for transfers, 2 for isochronous ones.
+            usb0 {
+                name = "usb0";
+                device_type = "usb";
+                compatible = "raspberrypi,rp1-usb";
+                replaces = "usb0";
+                reg = <0x200000 0x100000>;
+                bus-number = <0>;                                     // the first digits of locationID; without it the driver that starts first is 0
+                pins = <42 0x2 0x56  43 0x2 0x5a>;                    // GPIO, control, pad: the ports' power and over-current
+                interrupts = <31 0  32 0  33 0>;                      // edges, one for each event ring
+                interrupt-parent = <0x3>;
+                needs-dma;
+                snps,dwc3 = <0x1>;
+            };
+            usb1 {
+                name = "usb1";
+                device_type = "usb";
+                compatible = "raspberrypi,rp1-usb";
+                replaces = "usb1";
+                reg = <0x300000 0x100000>;
+                bus-number = <1>;
+                interrupts = <36 0  37 0  38 0>;                      // edges, one for each event ring
+                interrupt-parent = <0x3>;
+                needs-dma;
+                snps,dwc3 = <0x1>;
+            };

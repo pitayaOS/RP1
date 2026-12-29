@@ -1,0 +1,142 @@
+//
+//  Fan.hpp
+//  RP1Fan
+//
+//  Copyright 2026 Alex Garcia
+//  SPDX-License-Identifier: Apache-2.0
+//
+//  The fan as the driver uses it: how fast it turns follows from FanControl.hpp, how that is done from FanHardware.hpp, and here is what holds both together. No kernel
+//  dependencies, so the unit tests run it on the Mac against a model of the registers. A block of registers is any type with `uint32_t read(uint32_t offset) const`
+//  and `void write(uint32_t offset, uint32_t value) const`, offsets in bytes.
+//
+
+#ifndef Fan_hpp
+#define Fan_hpp
+
+#include "FanControl.hpp"
+#include "FanHardware.hpp"
+
+static_assert(kNoTemperature == RP1Chip::kNoTemperature);
+
+template <class Registers>
+class Fan
+{
+public:
+    explicit Fan(const RP1Chip::FanRegisters<Registers> &registers) : _registers(registers), _hardware(registers) { }
+
+    /// What the PWM's third channel is set to: its control register. For the log
+    uint32_t mode() const { return _registers.pwm.read(0x44); }
+
+    /// For how many of 1000 looks the PWM's output is low, which is "on" for the fan: some 1000 * speed / 255. A look takes about a microsecond, a period 40. For the log
+    uint32_t on() const
+    {
+        uint32_t low = 0;
+        for (int i = 0; i < 1000; i++) {
+            low += (_registers.pin.read(0) & 1u << 8) == 0;         // GPIO45's status, OUTFROMPERI: before any override
+        }
+        return low;
+    }
+
+    /// Takes the fan over from the firmware, at full speed. PWM1 must have its clock. False: full speed stays, whatever the curve says, but only if
+    /// isFull(): without an answer from RP1 the fan stays as it was. update() tries again.
+    bool start()
+    {
+        _speed = FanControl::kFull;
+        return _follows = _hardware.start();
+    }
+
+    /// Full speed from now on: an update() that is under way, or comes later, does not change it. From any thread or a panic; it
+    /// takes no lock. It writes nothing if RP1 does not answer.
+    void holdFullSpeed()
+    {
+        _held = true;
+        barrier();
+        _hardware.setSpeed(FanControl::kFull);
+    }
+
+    /// Whether the registers say full speed. Not in a panic.
+    bool isFull() const { return _hardware.isFull(); }
+
+    /// holdFullSpeed() when no update() comes any more: it tries for a while, until isFull(). `pause` sleeps for some milliseconds. False: the fan may be slow or stand still.
+    template <class Pause>
+    bool endAtFullSpeed(Pause pause)
+    {
+        for (unsigned tries = 10;;) {
+            holdFullSpeed();
+            if (isFull()) {
+                return true;
+            }
+            if (--tries == 0) {
+                return false;
+            }
+            pause(10);
+            _hardware.start();                                      // should the settings be wrong too
+        }
+    }
+
+    /// Full speed for good: no curve counts any more.
+    bool isHeld() const { return _held; }
+
+    /// Only from where update() is called too. See FanControl.
+    bool setCurve(const FanControl::Curve *curve) { return _control.setCurve(curve); }
+
+    struct State {
+        Temperature temperature;
+        uint32_t rpm;                   ///< At the speed `before`
+        uint32_t before, speed;         ///< Of 255: until now, and from now on. Full speed while the fan does not follow
+        FanControl::Fault fault;
+        bool hasCurve, stalled;         ///< An app's curve is in force; or it is gone, as the fan stood still with it
+        bool follows, restarted;        ///< The settings are right; they were not before this look, and the fan was started again
+        bool tooFast;                   ///< It turns as at full speed, though it has been told to be slow for kLooks looks: whatever the settings say, it does not follow
+    };
+
+    /// Measures and sets the speed. `delay` waits for some microseconds. If something has changed the fan's settings, it starts it again first.
+    template <class Delay>
+    State update(Delay delay)
+    {
+        State state;
+        state.temperature = _hardware.temperature(delay);
+        state.rpm = _hardware.rpm();
+        state.before = _held || !_follows ? FanControl::kFull : _speed;
+        state.restarted = !_hardware.inOrder();
+        _follows = !state.restarted || _hardware.start();
+        state.follows = _follows;
+        state.speed = _control.update(state.temperature, state.rpm);
+        state.fault = _control.fault();
+        _fast = state.before <= kSlow && state.rpm >= kFast && state.fault == FanControl::Fault::none ? _fast + (_fast < kLooks) : 0;
+        state.tooFast = _fast == kLooks;
+        state.hasCurve = _control.hasCurve();
+        state.stalled = _control.stalled();
+        if (!_follows) {
+            state.speed = FanControl::kFull;
+        }
+        _hardware.setSpeed(state.speed);                            // even if it is the same: should anything have changed it, it heals
+        barrier();
+        if (_held) {                                                // set before the line above or after it, full speed is written last
+            state.speed = FanControl::kFull;
+            _hardware.setSpeed(state.speed);
+        }
+        _speed = state.speed;
+        return state;
+    }
+
+    template <class Delay>
+    Temperature temperature(Delay delay) const { return _hardware.temperature(delay); }
+
+private:
+    /// Between memory and device registers, as other processors see them.
+    static void barrier() { __asm__ volatile ("dmb sy" ::: "memory"); }
+
+    static constexpr uint32_t kSlow = 128, kFast = 7'000;   ///< The Active Cooler turns with 9000 to 9900 rpm at 255, and with some 4000 at 102
+    static constexpr unsigned kLooks = 5;                   ///< It needs some seconds to get slower
+
+    const RP1Chip::FanRegisters<Registers> _registers;
+    RP1Chip::FanHardware<Registers> _hardware;
+    FanControl _control;
+    uint32_t _speed = FanControl::kFull;    // as start() leaves it
+    bool _follows = false;
+    unsigned _fast = 0;                     // looks one after the other
+    volatile bool _held = false;
+};
+
+#endif /* Fan_hpp */

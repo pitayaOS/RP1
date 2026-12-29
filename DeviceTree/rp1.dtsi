@@ -1,0 +1,58 @@
+        // RP1, for RP1.kext. In DeviceTree/rp1.dtsi it has test devices only; Tools/RP1/tree.py puts the drivers' devices there.
+        rp1 {
+            name = "rp1";
+            compatible = "raspberrypi,rp1";
+            AAPL,phandle = <0x3>;
+            // Physical address, size: the peripherals, the MSI-X table, the PCIe bridge, the MIP
+            registers = <0x0 0x1c 0x400000 0x0  0x410000 0x1c 0x4000 0x0  0x120000 0x10 0xc000 0x0  0x130000 0x10 0x4000 0x0>;
+            dma-devices = <0x200000 1  0x300000 1  0x100000 2>;     // what can write to memory: offset; 1 xHCI, 2 GEM
+            // knows-low-memory is not here: tree.py --low-memory adds it, for a Pi whose ranges were read in its log (Documents/RP1.md)
+            // RP1's line n is the n-th: INTID 160 + n, an edge
+            interrupt-parent = <0x2>;
+            interrupts = <0xa0 0 0x80 0  0xa1 0 0x80 0  0xa2 0 0x80 0  0xa3 0 0x80 0  0xa4 0 0x80 0  0xa5 0 0x80 0
+                         0xa6 0 0x80 0  0xa7 0 0x80 0  0xa8 0 0x80 0  0xa9 0 0x80 0  0xaa 0 0x80 0  0xab 0 0x80 0
+                         0xac 0 0x80 0  0xad 0 0x80 0  0xae 0 0x80 0  0xaf 0 0x80 0  0xb0 0 0x80 0  0xb1 0 0x80 0
+                         0xb2 0 0x80 0  0xb3 0 0x80 0  0xb4 0 0x80 0  0xb5 0 0x80 0  0xb6 0 0x80 0  0xb7 0 0x80 0
+                         0xb8 0 0x80 0  0xb9 0 0x80 0  0xba 0 0x80 0  0xbb 0 0x80 0  0xbc 0 0x80 0  0xbd 0 0x80 0
+                         0xbe 0 0x80 0  0xbf 0 0x80 0  0xc0 0 0x80 0  0xc1 0 0x80 0  0xc2 0 0x80 0  0xc3 0 0x80 0
+                         0xc4 0 0x80 0  0xc5 0 0x80 0  0xc6 0 0x80 0  0xc7 0 0x80 0  0xc8 0 0x80 0  0xc9 0 0x80 0
+                         0xca 0 0x80 0  0xcb 0 0x80 0  0xcc 0 0x80 0  0xcd 0 0x80 0  0xce 0 0x80 0  0xcf 0 0x80 0
+                         0xd0 0 0x80 0  0xd1 0 0x80 0  0xd2 0 0x80 0  0xd3 0 0x80 0  0xd4 0 0x80 0  0xd5 0 0x80 0
+                         0xd6 0 0x80 0  0xd7 0 0x80 0  0xd8 0 0x80 0  0xd9 0 0x80 0  0xda 0 0x80 0  0xdb 0 0x80 0
+                         0xdc 0 0x80 0>;
+            interrupt-controller = "rp1";
+            #interrupt-cells = <0x2>;                               // below: RP1's line; 0 an edge, 1 a level
+
+            // A level, at PWM0, which nothing uses: its register INTF forces the interrupt
+            rp1-test-level {
+                name = "rp1-test-level";
+                compatible = "xcr,rp1-test";
+                reg = <0x0 0x4000  0x98000 0x4000>;                 // sysinfo, PWM0
+                interrupts = <5 1>;
+                interrupt-parent = <0x3>;
+                test-write = <1 0x18 0x5a5>;                        // the range of channel 0, restored afterwards
+                test-raise = <1 0x5c 1>;
+                test-load = <10000>;
+                test-cooling = "RP1Fan";
+            };
+
+            // Only read: the fan's PWM1 (global control, channel 3, rotation), GPIO45 and its pad, as the firmware leaves them
+            rp1-test-read {
+                name = "rp1-test-read";
+                compatible = "xcr,rp1-test";
+                reg = <0x9c000 0x4000  0xd8058 0x8  0xf8030 0x4>;
+                test-read = <0 0x0  0 0x44  0 0x48  0 0x4c  0 0x50  0 0x3c  1 0x0  1 0x4  2 0x0>;
+            };
+
+            // An edge, on a line that nothing uses: RP1's own test bit pulses it
+            rp1-test-edge {
+                name = "rp1-test-edge";
+                compatible = "xcr,rp1-test";
+                reg = <0x94000 0x4000>;                             // audio_out
+                interrupts = <4 0>;
+                interrupt-parent = <0x3>;
+                test-raise = <0 0 0>;
+                test-load = <10000>;
+                test-cooling = "RP1Fan";
+            };
+        };

@@ -1,0 +1,33 @@
+            // RP1's SPI0 as a child of RP1's node, for RP1SPI.kext. Never together with `nvram-flash`:
+            // RP1 refuses it then.
+            spi0 {
+                name = "spi0";
+                compatible = "raspberrypi,rp1-spi";
+                replaces = "nvram-flash", "spi0";                       // what other drivers for the same chip may be called there
+                reg = <0x50000 0x4000  0xd0040 0x8>;                    // SPI0; GPIO8's registers, the chip select
+                pins = <8 0xf09f 0x73  9 0x80 0xca  10 0x80 0x73  11 0x80 0x73>;     // GPIO, control, pad
+                pins-name = "NVRAM flash";                              // what people read as the holder of these pins
+                #address-cells = <0x1>;
+                #size-cells = <0x1>;
+                dma-capable = <0x0>;
+
+                // A W25Q128 with the NVRAM variables, for Apple's drivers in AppleARMPlatform. Their bank n is at n * nvram-bank-size.
+                // `reg` is not an address but settings: chip select, clock period in ns, (mode 0, most significant bit first, 8 bits), delays.
+                // The controller sends only what is listed here: ID, status, read, write-disable and -enable, page program, sector erase. The
+                // last two only below 32 KiB, where the two banks are. `init-command` is write-disable: see Documents/RP1SPI.md.
+                spi-flash {
+                    name = "spi-flash";
+                    compatible = "nor-flash,spi";
+                    reg = <0x0 0x64 0x08010000 0x0 0x0 0x0 0x0 0x0>;
+                    allowed-commands = [9f 05 03 04 06 02 20];
+                    limited-commands = <0x02 0x0 0x8000  0x20 0x0 0x8000>;
+                    init-command = [04];
+                    #address-cells = <0x1>;
+                    #size-cells = <0x1>;
+                    nvram {
+                        name = "nvram";
+                        compatible = "nvram,nor";
+                        reg = <0x0 0x8000>;
+                    };
+                };
+            };
