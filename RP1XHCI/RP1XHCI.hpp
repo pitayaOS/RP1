@@ -9,7 +9,8 @@
 //  overrides the methods through which it meets the hardware:
 //
 //    rings, contexts     allocated uncached and in one piece, and addressed through RP1DMAMapper, which knows where RP1 sees memory
-//    transfers           commands from a pool of our own: the kernel does the cache maintenance, our segment function the addresses
+//    transfers           commands of our own: the kernel does the cache maintenance, our segment function the addresses. In macOS 26 they come from a pool of the driver's, in macOS 27 each
+//                        endpoint has one, see RP1RequestPool.hpp
 //    registers           a barrier that reaches RP1 before each write (the doorbells too) and after each read
 //    reset               the DWC3's own registers again
 //    exceptions          a message; Apple's driver halts the controller without one
@@ -39,7 +40,14 @@
 #include <IOKit/IOWorkLoop.h>
 #include <kern/thread_call.h>
 #include <libkern/c++/OSSharedPtr.h>
+// Apple's classes differ from one macOS to the next, so each has a program of its own. RP1_MACOS says which one this is, a setting of the target
+#if RP1_MACOS == 26
 #include "AppleUSBXHCI.hpp"
+#elif RP1_MACOS == 27
+#include "AppleUSBXHCI27.hpp"
+#else
+#error "RP1_MACOS has to be 26 or 27"
+#endif
 #include "RP1DMAMapper.hpp"
 #include "RP1Hardware.hpp"
 #include "USBController.hpp"
@@ -70,12 +78,17 @@ public:
 
     // AppleUSBHostController
     IOMapper *copyMapper() override;
+#if RP1_MACOS == 26
     IODMACommand *getDMACommand(unsigned int alignment, unsigned int length) override;
     void returnDMACommand(IODMACommand *command) override;
+#endif
     void hardwareException(unsigned int exception) override;
     IOUSBHostDevice *createDevice(tInternalUSBHostConnectionSpeed speed, unsigned int location, unsigned int options) override;
 
     // AppleUSBXHCI
+#if RP1_MACOS == 27
+    AppleUSBRequestPool *createRequestPool(IOWorkLoop *workLoop, IOUSBHostIOSource *source) override;
+#endif
     IOReturn reset() override;
     UInt16 regRead16(unsigned long long base, unsigned int offset) override;
     UInt32 regRead32(unsigned long long base, unsigned int offset) override;
@@ -97,8 +110,10 @@ private:
 
     OSSharedPtr<IOMemoryMap> _registers;
     OSSharedPtr<RP1DMAMapper> _dmaMapper;
+#if RP1_MACOS == 26
     OSSharedPtr<IOWorkLoop> _commandWorkLoop;
     OSSharedPtr<AppleUSBHostDMACommandPool> _commandPool;
+#endif
     IOLock *_countLock;                                     ///< of the next three
     RP1Chip::Enumerations<32> _enumerations;
     RP1Chip::Failures<8> _failures;

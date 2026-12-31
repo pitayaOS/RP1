@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # Copyright 2026 Alex Garcia
 # SPDX-License-Identifier: Apache-2.0
-"""cache-test.py [collection] | --planted: are the processor's caches looked after for each USB transfer? A Pi's PCIe does not see them, and QEMU has none, so a driver that forgets it is right here and
+"""cache-test.py [--elsewhere] [collection] | --planted: are the processor's caches looked after for each USB transfer? A Pi's PCIe does not see them, and QEMU has none, so a driver that forgets it is right here and
 fails there. cache-plugin.cpp writes down what the kernel cleans and flushes, QEMU's trace which memory the controllers were given and when a transfer ended, both into one file. The rules:
   before    all of the memory has been cleaned since its last transfer ended, or what the processor wrote may still be in the cache
   after     what a device has sent is flushed before the same memory is used again, or before the end, or a program may read old bytes from the cache
-The machine starts from a USB disk with a keyboard and a mouse beside it, as in smoke-test.py: descriptors, reports, commands, blocks and their status. It runs here and not elsewhere, because of the trace.
---planted: the driver is built once more without the line that has Apple's small buffers prepared anew for each transfer; this must find it. Not tested this way: isochronous transfers, and what lies in one
-cache line with the data (line.c does that on a Pi).
+The machine starts from a USB disk with a keyboard and a mouse beside it, as in smoke-test.py: descriptors, reports, commands, blocks and their status. --elsewhere: on another computer of the
+queue's, with the plugin that plugin-linux.sh builds; the trace then comes with the log.
+--planted, for macOS 26: the driver is built once more without the line that has Apple's small buffers prepared anew for each transfer; this must find it. For macOS 27 the same is a collection whose
+RP1RequestPool.cpp says kMapped in place of kNonCoherent: the test has to fail. Not tested this way: isochronous transfers, and what lies in one cache line with the data (line.c does that on a Pi).
 Needs Tools/build.sh, Tools/XHCI/kc.sh disk, and Homebrew's qemu and glib."""
 import os
 import re
@@ -115,17 +116,24 @@ def planted():
 
 def main():
     examples()
-    glib = subprocess.run(["pkg-config", "--cflags", "--libs", "glib-2.0"], check=True, capture_output=True, text=True).stdout.split()
-    os.makedirs("build/plugins", exist_ok=True)
-    subprocess.run(["clang++", "-std=gnu++20", "-O2", "-Wall", "-Werror", "-shared", "-undefined", "dynamic_lookup", "-I/opt/homebrew/include", *glib, "-o", PLUGIN, "Tools/XHCI/cache-plugin.cpp"], check=True)
-    word = sys.argv[1] if len(sys.argv) > 1 else "build/kc/disk.development"
+    elsewhere = "--elsewhere" in sys.argv[1:]
+    words = [word for word in sys.argv[1:] if word != "--elsewhere"]
+    if not elsewhere:
+        glib = subprocess.run(["pkg-config", "--cflags", "--libs", "glib-2.0"], check=True, capture_output=True, text=True).stdout.split()
+        os.makedirs("build/plugins", exist_ok=True)
+        subprocess.run(["clang++", "-std=gnu++20", "-O2", "-Wall", "-Werror", "-shared", "-undefined", "dynamic_lookup", "-I/opt/homebrew/include", *glib, "-o", PLUGIN, "Tools/XHCI/cache-plugin.cpp"], check=True)
+    word = words[0] if words else "build/kc/disk.development"
     kernel = planted() if word == "--planted" else word
     name = f"build/logs/cache-{os.path.basename(kernel).split('.')[0]}"
     disk, trace = name + ".img", os.path.abspath(name + ".trace")
+    if elsewhere:                                           # no file of QEMU's there comes back, but its stderr does, into the log
+        trace, notes = os.path.abspath(name + ".log"), ["-plugin", f"file={os.path.abspath(PLUGIN.replace('.dylib', '.so'))}", "-d", ",".join(["plugin", *[f"trace:{e}" for e in EVENTS]])]
+    else:
+        notes = ["-plugin", f"file={os.path.abspath(PLUGIN)}", *[a for e in EVENTS for a in ("-trace", e)], "-d", "plugin", "-D", trace]
     usb_machine.small_disk(disk)
     try:
         with usb_machine.boot(kernel, name + ".log", ["usb-storage,drive=stick", "usb-kbd", "usb-mouse,bus=second.0"], "rd=disk0",
-                              ["-drive", f"if=none,id=stick,format=raw,file={disk}", "-plugin", f"file={os.path.abspath(PLUGIN)}", *[a for e in EVENTS for a in ("-trace", e)], "-d", "plugin", "-D", trace],
+                              ["-drive", f"if=none,id=stick,format=raw,file={disk}", *notes],
                               cpus=4, ramdisk=None, timeout=400) as m:
             there = m.wait_for("hello from user space", 380)
     finally:
@@ -139,7 +147,7 @@ def main():
         return not found
     ok = there and not faults and counts["in"] > 50 and counts["out"] > 20
     print("ok" if ok else "FAILED")
-    if ok:
+    if ok and not elsewhere:
         os.remove(trace)
     return not ok
 

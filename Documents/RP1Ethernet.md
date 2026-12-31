@@ -1,6 +1,6 @@
 # RP1Ethernet
 
-The network connector of the Raspberry Pi 5 for macOS: an IOKit driver in C++ for the Cadence GEM in RP1, the board's I/O chip, with the BCM54213PE PHY. Version 1.8.1, for macOS 26.5 (25F71) or 26.7.5 (25G450).
+The network connector of the Raspberry Pi 5 for macOS: an IOKit driver in C++ for the Cadence GEM in RP1, the board's I/O chip, with the BCM54213PE PHY. Version 1.8.1, for macOS 26.5 (25F71), 26.7.5 (25G450) or 27.3.1 (26C91).
 
 It needs [RP1](RP1.md), which publishes the nub it runs on. The node is `DeviceTree/ethernet-rp1.dtsi`; the board's address has to be filled in as `local-mac-address`, as the driver refuses one of zeros.
 

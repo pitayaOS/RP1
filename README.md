@@ -15,20 +15,28 @@ Each driver's page says what it can do, its options and its limits.
 
 ## What you need
 
-- a Raspberry Pi 5 that starts macOS 26.5 (25F71) or 26.7.5 (25G450): [planckBoot](https://github.com/pitayaOS/planckBoot) and [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu)
+- a Raspberry Pi 5 that starts macOS 26.5 (25F71), 26.7.5 (25G450) or 27.3.1 (26C91): [planckBoot](https://github.com/pitayaOS/planckBoot) and [XNU for the Raspberry Pi 5](https://github.com/pitayaOS/xnu)
 - the kexts in its kernel collection, and their nodes from `DeviceTree/` in its [device tree](https://github.com/pitayaOS/DeviceTrees)
 - a way to start the Pi without them: if a driver fails, there may be no keyboard, network or fan control
 
 **Without `RP1Fan` nothing cools the board.**
+
+With macOS 27.3.1, Gigabit Ethernet, keyboards, mice and the fan work. USB disks, sound over USB and cameras are not tried there.
 
 ## Building
 
 You need a Mac with Xcode 27.3. Open `RP1.xcodeproj`, or:
 
 ```sh
-Tools/build.sh                  # every kext, into build/xcode/Build/Products/Release
-Tools/build.sh test             # the unit tests
+# every kext for macOS 26, into build/xcode/Build/Products/Release
+Tools/build.sh
+# every kext for macOS 27, into build/xcode27/Build/Products/Release
+KDK=/Library/Developer/KDKs/KDK_27.3.1_26C91.kdk Tools/build.sh
+# the unit tests
+Tools/build.sh test
 ```
+
+`RP1XHCI` is a program of its own for each of the two; the others are the same for both. macOS 27 needs Apple's Kernel Debug Kit for 27.3.1 for the build.
 
 [Building](Documents/Building.md) has the folders, single drivers, and the tests in QEMU.
 

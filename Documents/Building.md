@@ -21,11 +21,13 @@ An Xcode is needed that opens a `project.xcproj`, as Xcode 27.3 does. The scheme
 Tools/build.sh                  # every kext, into build/xcode/Build/Products/Release
 Tools/build.sh Ethernet         # one driver: RP1, Ethernet, Fan, Header, SPI or XHCI
 Tools/build.sh test             # every unit test; or of one driver: test Fan
+KDK=/Library/Developer/KDKs/KDK_27.3.1_26C91.kdk Tools/build.sh    # every kext for macOS 27, into build/xcode27
 ```
 
 - The unit tests need macOS 27.2 or later.
 - The kexts are set to macOS 26.6 as the oldest. In a kernel collection macOS 26.5 takes them all the same.
-- The USB, SPI and Ethernet drivers and the serial ports fit macOS 26.5 (25F71) and 26.7.5 (25G450). They build on classes of Apple's that can change with each version, so another one has to be checked first: `KDK=/Library/Developer/KDKs/<its kit> Tools/<driver>/check-kext.py <the kext's binary>` compares them.
+- The drivers fit macOS 26.5 (25F71), 26.7.5 (25G450) and 27.3.1 (26C91). Of the USB driver macOS 27 needs a program of its own, from the same source: with `KDK` on a kit of macOS 27, `Tools/build.sh` makes it, in `build/xcode27`. In Xcode the setting `RP1_MACOS` of its target says which one it is.
+- The USB, SPI and Ethernet drivers and the serial ports build on classes of Apple's that can change with each version, so another one has to be checked first: `KDK=/Library/Developer/KDKs/<its kit> Tools/<driver>/check-kext.py <the kext's binary>` compares them.
 
 ## The checks and the tests in QEMU
 

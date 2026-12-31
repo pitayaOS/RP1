@@ -32,11 +32,11 @@ Which file here has facts from which of these projects' files. What each fact is
 
 ## macOS
 
-Apple publishes no headers for some classes that these drivers build on. Their names, the order of their methods and their sizes were read in the binaries of Apple's Kernel Debug Kit for macOS 26.5, or in Apple's published sources, and written down as declarations.
+Apple publishes no headers for some classes that these drivers build on. Their names, the order of their methods and their sizes were read in the binaries of Apple's Kernel Debug Kits for macOS 26.5 and 27.3.1, or in Apple's published sources, and written down as declarations.
 
 | File | Classes | From |
 |---|---|---|
-| `RP1XHCI/AppleUSBXHCI.hpp` | IOUSBHostFamily, AppleUSBXHCI | the Kernel Debug Kit's binaries, by `Tools/XHCI/apple-classes.py` |
+| `RP1XHCI/AppleUSBXHCI.hpp`, `AppleUSBXHCI27.hpp`, `AppleUSBRequestPool27.hpp` | IOUSBHostFamily, AppleUSBXHCI, AppleUSBCommon | the Kernel Debug Kit's binaries, by `Tools/XHCI/apple-classes.py` |
 | `RP1SPI/AppleARMSPI.hpp` | AppleARMPlatform's SPI classes | the Kernel Debug Kit's binaries, by `Tools/SPI/apple-classes.py` |
 | `RP1Ethernet/PullModel.hpp` | IONetworkingFamily's way of sending | the names that the family exports |
 

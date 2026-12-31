@@ -10,6 +10,9 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#if RP1_MACOS == 27
+#include "RP1RequestPool.hpp"
+#endif
 #include "RP1XHCI.hpp"
 #include "Log.hpp"
 
@@ -138,8 +141,10 @@ bool RP1XHCI::start(IOService *provider)
 
 void RP1XHCI::free()
 {
+#if RP1_MACOS == 26
     _commandPool.reset();
     _commandWorkLoop.reset();
+#endif
     _dmaMapper.reset();
     _registers.reset();
     if (_powerCall != nullptr) {
@@ -169,9 +174,10 @@ bool RP1XHCI::prepareMemory(IOService *provider)
         gWindow = window;
     }
 
-    // AppleUSBHostController's options for the memory of all its rings and contexts. init() set them, to 3 or 0x703 in macOS 26.5.
-    // It is a protected field without a name or accessor, hence the check that it is what we think.
-    constexpr size_t kBufferOptions = 1324;
+    // AppleUSBHostController's options for the memory of all its rings and contexts. init() set them, to 3 or 0x703.
+    // It is a protected field without a name or accessor, hence the check that it is what we think. The one behind it in macOS 27, which getBufferOptions()
+    // reads, is for the buffers of transfers and stays as it is, 0: they are cached, and the DMA commands look after that.
+    constexpr size_t kBufferOptions = RP1_MACOS == 26 ? 1324 : 1452;
     auto options = reinterpret_cast<IOOptionBits *>(reinterpret_cast<uint8_t *>(this) + kBufferOptions);
     if ((*options & ~static_cast<IOOptionBits>(kIOMapCacheMask)) != kIODirectionInOut) {
         PiError("this is not the AppleUSBHostController we know (0x%x)", *options);
@@ -180,6 +186,9 @@ bool RP1XHCI::prepareMemory(IOService *provider)
     *options = IOOptionBits(kIODirectionInOut) | kIOMemoryPhysicallyContiguous | kIOMapWriteCombineCache;
 
     _dmaMapper = RP1DMAMapper::withWindow(window);
+#if RP1_MACOS == 27
+    return static_cast<bool>(_dmaMapper);
+#else
     _commandWorkLoop.reset(IOWorkLoop::workLoop(), OSNoRetain);
     if (!_dmaMapper || !_commandWorkLoop) {
         return false;
@@ -191,6 +200,7 @@ bool RP1XHCI::prepareMemory(IOService *provider)
     _commandPool.reset(AppleUSBHostDMACommandPool::withSpecification(_commandWorkLoop.get(), outputRP1Segment, 0, 64, kLongestPiece,
                                                                      IODMACommand::kNonCoherent, 0, kCacheLine, 1, nullptr), OSNoRetain);
     return static_cast<bool>(_commandPool);
+#endif
 }
 
 /// The registers are the nub's device memory, where AppleUSBXHCI looks for them too.
@@ -408,6 +418,7 @@ IOMapper *RP1XHCI::copyMapper()
     return OSSharedPtr<RP1DMAMapper>(_dmaMapper).detach();      // the caller releases it
 }
 
+#if RP1_MACOS == 26
 IODMACommand *RP1XHCI::getDMACommand(unsigned int alignment, unsigned int length)
 {
     IODMACommand *command = _commandPool->getCommand(alignment, length);
@@ -423,6 +434,7 @@ void RP1XHCI::returnDMACommand(IODMACommand *command)
 {
     _commandPool->returnCommand(command);
 }
+#endif
 
 void RP1XHCI::hardwareException(unsigned int exception)
 {
@@ -437,6 +449,13 @@ void RP1XHCI::hardwareException(unsigned int exception)
 }
 
 // MARK: - AppleUSBXHCI
+
+#if RP1_MACOS == 27
+AppleUSBRequestPool *RP1XHCI::createRequestPool(IOWorkLoop *workLoop, IOUSBHostIOSource *source)
+{
+    return makeRequestPool(workLoop, source, this, outputRP1Segment);
+}
+#endif
 
 IOReturn RP1XHCI::reset()
 {

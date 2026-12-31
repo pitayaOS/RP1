@@ -2,9 +2,11 @@
 
 USB for macOS on the Raspberry Pi 5: an IOKit driver in C++ for the two USB controllers in RP1, the board's I/O chip. Each is a Synopsys DWC3 whose host side is a standard xHCI. Apple's own driver, AppleUSBXHCI, runs the controller, unpatched; this kext is what lies between that driver and RP1. Version 1.5.0.
 
-It needs macOS 26.5 (25F71) or 26.7.5 (25G450), and [RP1](RP1.md), which publishes the nubs it runs on. The nodes are in `DeviceTree/usb-rp1.dtsi`. The rest is under "What it needs".
+There are two programs of it, as Apple's USB classes differ: one for macOS 26.5 (25F71) and 26.7.5 (25G450), one for macOS 27.3.1 (26C91). Neither loads in the other's macOS. [Building](Building.md#building) says how each is made. It also needs [RP1](RP1.md), which publishes the nubs it runs on. The nodes are in `DeviceTree/usb-rp1.dtsi`. The rest is under "What it needs".
 
 ## What works
+
+With macOS 27.3.1 only keyboards and mice are tried, not disks, hubs, sound or cameras.
 
 | What | |
 |---|---|
@@ -85,7 +87,7 @@ After a start with a missing disk this tells what happened:
 - **Start:** halts and resets the controller, which the firmware leaves running, and gives the DWC3 the settings of the Pi's device tree, again after each reset by Apple's driver. A controller that comes out of its reset is used; what is odd about it is in the log, after "noticed:". RP1 has opened the window to memory before.
 - **Interrupts:** three for each controller, one for each event ring. Apple's driver puts every transfer on ring 1.
 - **Rings and contexts** are uncached and in one piece, since PCIe is not cache coherent on this board. `RP1DMAMapper` gives them their addresses and refuses anything else.
-- **Transfers** use DMA commands from a pool of our own: the kernel looks after the caches, and our segment function adds RP1's offset. No piece is longer than 64 KiB, as one becomes one transfer block, which takes no more, and Apple's driver does not cut a longer piece. A transfer shorter than a page goes through a buffer of its own, which Apple's pool provides: else a cache line that the data shares with something that a program writes meanwhile could be written back over what has just arrived. Isochronous transfers and the ends of longer ones have no such buffer, so their memory should begin and end on a line of 64 bytes. The kernel must clean and invalidate the caches of all cores, also for 2 MiB and more at once.
+- **Transfers** use DMA commands of our own, in macOS 26 from a pool of the driver's, in macOS 27 from one of each endpoint's, made of Apple's (`RP1RequestPool.hpp`): the kernel looks after the caches, and our segment function adds RP1's offset. No piece is longer than 64 KiB, as one becomes one transfer block, which takes no more, and Apple's driver does not cut a longer piece. A transfer shorter than a page goes through a buffer of its own, which the pool provides (in macOS 27 one of a whole page as well): else a cache line that the data shares with something that a program writes meanwhile could be written back over what has just arrived. Isochronous transfers and the ends of longer ones have no such buffer, so their memory should begin and end on a line of 64 bytes. The kernel must clean and invalidate the caches of all cores, also for 2 MiB and more at once.
 - **Registers:** a barrier that reaches RP1 before each write and after each read.
 - **Names:** `bus-number` in the nodes keeps each controller's location IDs the same at every start.
 
@@ -95,11 +97,12 @@ After a start with a missing disk this tells what happened:
 | `RP1XHCI/RP1DMAMapper.cpp` | The `IOMapper` for the controller's own memory |
 | `RP1XHCI/USBController.hpp` | The registers: the way out of the firmware's hands, and the DWC3's settings. No kernel dependencies |
 | `RP1XHCI/RP1Hardware.hpp` | The window to memory, the ports' state, devices that fail. No kernel dependencies |
-| `RP1XHCI/AppleUSBXHCI.hpp` | Declarations of Apple's classes. Made by `Tools/XHCI/apple-classes.py`; do not edit |
+| `RP1XHCI/RP1RequestPool.cpp` | macOS 27 only: the DMA commands of each endpoint |
+| `RP1XHCI/AppleUSBXHCI.hpp`; `AppleUSBXHCI27.hpp`, `AppleUSBRequestPool27.hpp` | Declarations of Apple's classes, for macOS 26 and 27. Made by `Tools/XHCI/apple-classes.py`; do not edit |
 
 ## What it needs
 
-- **macOS 26.5 (25F71) or 26.7.5 (25G450), and only these.** Apple publishes no headers for its USB controller classes. For another version: name its KDK in `apple_classes.py` (in our folder Shared, which is not public; without it the build only warns), run `Tools/XHCI/apple-classes.py`, build, and check `kBufferOptions` in `RP1XHCI.cpp`, the one protected field that is set by its offset.
+- **macOS 26.5 (25F71), 26.7.5 (25G450) or 27.3.1 (26C91), and only these.** Apple publishes no headers for its USB controller classes. For another version, write the declarations anew from its kit (`KDK=<its kit> Tools/XHCI/apple-classes.py`), look for the place of the memory options in `prepareMemory()`, and build with `KDK=<its kit> Tools/build.sh XHCI`: the build fails if our class no longer fits Apple's.
 - **From the kernel** `PMRegisterDevice` of the platform expert (a controller stays on only if its ports are its power children), and `kern_register_coredump_helper` and `kern_coredump_log`, for which stubs will do.
 - **From Apple** the kexts that `Tools/XHCI/kc.sh` lists. Three of them hold only matching rules, without which a mouse does not become an input device.
 - `-mcpu=apple-a12` and `-mgeneral-regs-only`: a newer processor lets the compiler use instructions that the Cortex-A76 lacks. The last build phase, `Tools/XHCI/check-kext.py`, looks for them, and compares our class's vtable with Apple's.

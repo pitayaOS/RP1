@@ -2,7 +2,7 @@
 
 SPI0 of RP1, the Raspberry Pi 5's I/O chip, for macOS: an IOKit driver in C++. It is a subclass of Apple's AppleARMSPIController, so Apple's own drivers for SPI devices run on it, unmodified. Its use is a flash chip that keeps the NVRAM variables: a Winbond W25Q128 on the header's pins 19, 21, 23 and 24. Version 1.2.2.
 
-**A Pi 5 has no such chip by itself.** Without one leave the node out; SPI0 is then free for apps, see [RP1Header](RP1Header.md). It needs [RP1](RP1.md), which publishes the nub it runs on.
+**A Pi 5 has no such chip by itself.** On an NVMe drive [PitayaNOR](https://github.com/pitayaOS/PitayaNOR) can keep the settings in a partition instead. Without a chip leave the node out; SPI0 is then free for apps, see [RP1Header](RP1Header.md). It needs [RP1](RP1.md), which publishes the nub it runs on.
 
 ## What works
 
@@ -65,7 +65,7 @@ Tools/build.sh test SPI         # the unit tests
 Tools/SPI/all.sh                # unit tests, kext, collections, and the cases in QEMU
 ```
 
-The last build phase fails if the kext has instructions that the Pi cannot run, or if our vtable is not Apple's but for our overrides. **The kext fits macOS 26.5 (25F71) or 26.7.5 (25G450) only**, as Apple publishes no headers for these classes. For another version run `Tools/SPI/apple-classes.py`, and check the fields of `AppleARMSPICommand` by hand: no table in the KDK has them.
+The last build phase fails if the kext has instructions that the Pi cannot run, or if our vtable is not Apple's but for our overrides. **The kext fits macOS 26.5 (25F71), 26.7.5 (25G450) or 27.3.1 (26C91) only**, as Apple publishes no headers for these classes. For another version run `Tools/SPI/apple-classes.py`, and check the fields of `AppleARMSPICommand` by hand: no table in the KDK has them.
 
 A copy of the flash chip holds that Pi's NVRAM variables. Do not publish one.
 
