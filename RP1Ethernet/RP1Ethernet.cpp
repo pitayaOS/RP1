@@ -206,6 +206,7 @@ bool RP1Ethernet::start(IOService *provider)
         PiError("%s: not on a nub of RP1: its node has to be below RP1's", provider->getName());
         return false;
     }
+    _kernelAsks = askInSleep(true) && askInSleep(false);    // before the family asks registerWithPolicyMaker()
     if (!super::start(provider)) {
         return false;
     }
@@ -285,6 +286,7 @@ void RP1Ethernet::stop(IOService *provider)
         _interruptSource->disable();
         _workLoop->removeEventSource(_interruptSource.get());
     }
+    endListening();
     if (_hardwareReady) {
         _gem.stop();
         _hardwareReady = false;
@@ -427,6 +429,7 @@ bool RP1Ethernet::configureInterface(IONetworkInterface *interface)
 IOReturn RP1Ethernet::enable(IONetworkInterface *)
 {
     if (!_enabled) {
+        endListening();
         if (wantedOptions() != _options) {
             applyOptions(wantedOptions());
         }
@@ -482,8 +485,83 @@ IOReturn RP1Ethernet::disable(IONetworkInterface *)
         _watching = false;
         _interruptSource->disable();
         _enabled = false;
-        _gem.stop();
+        if (_wakeAsked && _gem.listen() && askInSleep(true)) {
+            _listening = true;
+            PiBasic("listens for a magic packet while macOS sleeps");
+        } else {
+            _gem.stop();
+        }
     }
+    return kIOReturnSuccess;
+}
+
+// MARK: - Sleep
+
+// In sleep this board's kernel switches nothing off but the other cores, so the GEM can go on receiving. A packet's interrupt would wake the machine whatever
+// is in it, and most packets to everybody are no magic ones. So the interrupt stays off, as the family leaves it, and the kernel asks this every 30 ms
+// instead (XNU, osfmk/arm64/machine_routines_bcm2712.c), with interrupts off and all else standing still.
+UInt32 RP1Ethernet::lookForMagicPacket(void *driver)
+{
+    auto *self = static_cast<RP1Ethernet *>(driver);
+    self->_gem.look([self](const uint8_t *data, uint32_t length, GEM::Checked) {
+        self->_woken = self->_woken || MagicPacket::isIn(data, length, self->_address.bytes);
+        return true;
+    });
+    return self->_woken ? 2 : 0;                            // the network
+}
+
+/// False: this kernel does not ask, or all its places are taken.
+bool RP1Ethernet::askInSleep(bool on)
+{
+    OSSharedPtr<const OSSymbol> name(OSSymbol::withCStringNoCopy("bcm2712-wake-check"), OSNoRetain);
+    return name && getPlatform()->callPlatformFunction(name.get(), false, reinterpret_cast<void *>(&RP1Ethernet::lookForMagicPacket), this,
+        reinterpret_cast<void *>(on ? 1ul : 0ul), const_cast<char *>("Enet.MagicPacket")) == kIOReturnSuccess;
+}
+
+/// The family calls enable() while the machine wakes. The kernel has told the root power domain who woke it; a magic packet asks for the whole machine.
+void RP1Ethernet::endListening()
+{
+    if (!_listening)
+        return;
+    _listening = false;
+    askInSleep(false);
+    if (_woken) {
+        _woken = false;
+        PiBasic("a magic packet has woken the machine");
+        getPMRootDomain()->requestUserActive(this, "Enet.MagicPacket");
+    }
+}
+
+/// Without two states of our own the family says "no power management", and the interface never hears of a sleep. Before one the family calls
+/// setWakeOnMagicPacket() and disable(), after it enable(): there is nothing left to do here.
+IOReturn RP1Ethernet::registerWithPolicyMaker(IOService *policyMaker)
+{
+    static IOPMPowerState states[2] = {
+        { kIOPMPowerStateVersion1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        { kIOPMPowerStateVersion1, kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0 },
+    };
+    return _kernelAsks ? policyMaker->registerPowerDriver(this, states, 2) : super::registerWithPolicyMaker(policyMaker);
+}
+
+IOReturn RP1Ethernet::setPowerState(unsigned long, IOService *)
+{
+    return kIOPMAckImplied;
+}
+
+/// macOS shows "Wake for network access" because of this.
+IOReturn RP1Ethernet::getPacketFilters(const OSSymbol *group, UInt32 *filters) const
+{
+    if (_kernelAsks && group == gIOEthernetWakeOnLANFilterGroup) {
+        *filters = kIOEthernetWakeOnMagicPacket;
+        return kIOReturnSuccess;
+    }
+    return super::getPacketFilters(group, filters);
+}
+
+/// Before each sleep with true. The family takes it back after each waking, behind enable().
+IOReturn RP1Ethernet::setWakeOnMagicPacket(bool active)
+{
+    _wakeAsked = active;
     return kIOReturnSuccess;
 }
 

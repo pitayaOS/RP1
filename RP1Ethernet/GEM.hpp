@@ -309,6 +309,47 @@ public:
     void setMost(uint32_t most) { m_most = most < kFewest ? kFewest : most > kMost ? kMost : most; }
     uint32_t most() const { return m_most; }
 
+    // For the time in which the machine sleeps: only packets to our own address and to everybody come in, and nothing goes out. What waited is lost.
+    // The next start() takes this back. False: it does not run.
+    bool listen()
+    {
+        using namespace Detail;
+        if (!m_running)
+            return false;
+        write(kDisable, ~0u);                                   // look() asks the memory, not the line
+        if (waiting()) {                                        // the packet on the wire may end, as in quiet()
+            write(kControl, kRun | kSendHalt);
+            waitWhile(kSendStatus, kSending, 2000);
+        }
+        write(kConfiguration, configuration() & ~(kEverything | kGroupsByHash));
+        write(kHashLow, 0);
+        write(kHashHigh, 0);
+        write(kControl, kManagementOn | kReceiveOn);
+        m_head = m_tail = 0;
+        return read(kControl) != kDead;
+    }
+
+    // What has come in since the last look. Neither waits nor starts anything anew, so it may be called with interrupts off.
+    template <class Deliver> void look(Deliver deliver)
+    {
+        using namespace Detail;
+        if (!m_running)
+            return;
+        Report report;
+        write(kEvents, kOrdinary);
+        const uint32_t now = read(kEvents);
+        if (now == kDead)
+            return;
+        if (now & ~uint32_t(kOrdinary)) {
+            if (now & kOverrun)
+                write(kReceiveStatus, 0xf);
+            write(kEvents, now);
+        }
+        receive(report, deliver);
+        if (!(read(kControl) & kReceiveOn))                     // an error has stopped it
+            write(kControl, kManagementOn | kReceiveOn);
+    }
+
     void reap(Report &report)
     {
         using namespace Detail;

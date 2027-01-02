@@ -1,6 +1,6 @@
 # RP1Ethernet
 
-The network connector of the Raspberry Pi 5 for macOS: an IOKit driver in C++ for the Cadence GEM in RP1, the board's I/O chip, with the BCM54213PE PHY. Version 1.8.1, for macOS 26.5 (25F71), 26.7.5 (25G450) or 27.3.1 (26C91).
+The network connector of the Raspberry Pi 5 for macOS: an IOKit driver in C++ for the Cadence GEM in RP1, the board's I/O chip, with the BCM54213PE PHY. Version 1.9.0, for macOS 26.5 (25F71), 26.7.5 (25G450) or 27.3.1 (26C91).
 
 It needs [RP1](RP1.md), which publishes the nub it runs on. The node is `DeviceTree/ethernet-rp1.dtsi`; the board's address has to be filled in as `local-mac-address`, as the driver refuses one of zeros.
 
@@ -15,6 +15,7 @@ It needs [RP1](RP1.md), which publishes the nub it runs on. The node is `DeviceT
 | Interface down and up, short drops of the link | yes |
 | A cable that is out for long, a bus error | the driver is made to go on afterwards; no promise that it does |
 | Multicast groups, promiscuous mode | yes |
+| Sleep, and waking by a magic packet | with macOS 27.3.1, at 1000 Mbit/s. See [Sleep](#sleep) |
 | Many small packets that come in fast | a program may not get them all, see "Limits" |
 | Receiving or sending without a copy | no |
 
@@ -124,6 +125,14 @@ sudo ifconfig en0 media autoselect                          # back
 - The driver still negotiates, but offers only the one speed. So nothing has to be set on the switch. The link is gone for a few seconds.
 - If the other end cannot do that speed there is no link until another one is chosen, and the log says so. **Over the network there is then no way back**, so choose from the Pi's own screen.
 - The choice made with `ifconfig` is gone after a restart.
+
+## Sleep
+
+**A magic packet wakes the computer,** if "Wake for network access" is on (`sudo pmset -a womp 1`) and the cable has a link when it falls asleep. Any wake-on-LAN program in the same network can send one, to the address that `ifconfig en0` shows behind `ether`, or to everybody with that address in it. The computer is wholly awake then, with its display.
+
+Nothing else wakes it over the network. A sleeping computer answers no `ping` and no `ssh`, and what other machines send meanwhile is thrown away. If the switch is off or there is no link, the network chip rests until the computer wakes by something else. After each wake the driver sets the chip up anew.
+
+This needs a kernel that lets its drivers look at their devices in sleep (`bcm2712-wake-check`); pitayaOS's has it. With another one macOS does not hear that the port can wake it. Not tried: 100 Mbit/s, and sleep with macOS 26.
 
 ## Options
 

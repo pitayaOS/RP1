@@ -27,14 +27,17 @@
 #include <IOKit/IOCommandGate.h>
 #include <IOKit/IOInterruptEventSource.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOTimerEventSource.h>
 #include "PullModel.hpp"
 #include <IOKit/network/IOEthernetController.h>
 #include <IOKit/network/IOEthernetInterface.h>
 #include <IOKit/network/IONetworkMedium.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include "Checksum.hpp"
 #include "GEM.hpp"
+#include "MagicPacket.hpp"
 #include "PHYExtra.hpp"
 #include "RP1Chip.hpp"
 
@@ -92,6 +95,8 @@ public:
     IOReturn enable(IONetworkInterface *interface) override;
     IOReturn disable(IONetworkInterface *interface) override;
     IOReturn selectMedium(const IONetworkMedium *medium) override;
+    IOReturn registerWithPolicyMaker(IOService *policyMaker) override;
+    IOReturn setPowerState(unsigned long state, IOService *policyMaker) override;
     IOReturn outputStart(IONetworkInterface *interface, IOOptionBits options) override;
     IOReturn getChecksumSupport(UInt32 *mask, UInt32 family, bool isOutput) override;
     const OSString *newVendorString() const override;
@@ -106,6 +111,8 @@ public:
     IOReturn setPromiscuousMode(bool active) override;
     IOReturn setMulticastMode(bool active) override;
     IOReturn setMulticastList(IOEthernetAddress *addresses, UInt32 count) override;
+    IOReturn getPacketFilters(const OSSymbol *group, UInt32 *filters) const override;
+    IOReturn setWakeOnMagicPacket(bool active) override;
 
 private:
     using GEMDevice = GEM::Device<DeviceRegisters, Kernel>;
@@ -143,6 +150,9 @@ private:
     Checksum::Fields prepareChecksums(mbuf_t packet, uint32_t length);
     void applyOptions(uint32_t options);
     bool offerAll();
+    static UInt32 lookForMagicPacket(void *driver);
+    bool askInSleep(bool on);
+    void endListening();
 
 public:
     /// For the sysctl: what was asked for last, and a new sum, which enable() takes over.
@@ -233,6 +243,10 @@ private:
     uint32_t _linkUnread = 0;                           ///< So many times in a row the PHY did not say what the link is
     bool _offerOwed = false;                            ///< The PHY may have taken only half of _offer or of the options: timerFired() writes them again
     bool _enabled = false;
+    bool _kernelAsks = false;                           ///< This kernel can sleep and asks its drivers then. Without that, macOS hears of no wake-on-LAN
+    bool _wakeAsked = false;                            ///< macOS wants to be woken by a magic packet: "Wake for network access" is on, and there is a link
+    bool _listening = false;                            ///< The GEM was left running for lookForMagicPacket()
+    bool _woken = false;                                ///< It has found one
     bool _interrupted = false;                          ///< The work loop had an interrupt since the timer looked last
     uint32_t _silent = 0;                               ///< Times that RP1 did not answer, since it last did
     uint32_t _restarts = 0;                             ///< The property Restarts: how often an error made the GEM start again

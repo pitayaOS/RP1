@@ -20,6 +20,7 @@
 #include <vector>
 #include "../../RP1Ethernet/Checksum.hpp"
 #include "../../RP1Ethernet/GEM.hpp"
+#include "../../RP1Ethernet/MagicPacket.hpp"
 #include "../../RP1Ethernet/PHYExtra.hpp"
 #include "../../RP1Ethernet/RP1Chip.hpp"
 #include "GEMMap.hpp"
@@ -1413,6 +1414,119 @@ static uint32_t burstsLeftBehind(bool lingers, bool net, uint32_t &violations, b
     m.gem.setPromiscuous(false);
     m.hardware.arrive();
     XCTAssertEqual(m.hardware.registers[Chip::kConfiguration], before);
+}
+
+// MARK: - Sleep
+
+static Packet magicPacket(const uint8_t (&address)[6], size_t before, size_t after, const uint8_t (&to)[6])
+{
+    Packet p(to, to + 6);
+    p.insert(p.end(), { 0x2c, 0xcf, 0x67, 9, 9, 9, 0x08, 0x42 });
+    for (size_t i = 0; i < before; i++) {
+        p.push_back(uint8_t(i * 5 + 1));
+    }
+    p.insert(p.end(), 6, 0xff);
+    for (int i = 0; i < 16; i++) {
+        p.insert(p.end(), address, address + 6);
+    }
+    p.insert(p.end(), after, 0);
+    return p;
+}
+
+- (void)testKnowsAMagicPacket
+{
+    const uint8_t own[6] = { 0x2c, 0xcf, 0x67, 0x01, 0x02, 0x03 }, other[6] = { 0x2c, 0xcf, 0x67, 0x01, 0x02, 0x04 }, all[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    const uint8_t full[6] = { 0xfe, 0xff, 0xff, 0xff, 0xff, 0xff };             // an address with many ff
+    for (size_t before : { 0, 1, 28, 29, 100, 1300 }) {
+        for (size_t after : { 0, 1, 6, 40 }) {
+            XCTAssert(({ const Packet p = magicPacket(own, before, after, all); MagicPacket::isIn(p.data(), p.size(), own); }));
+            XCTAssert(({ const Packet p = magicPacket(own, before, after, own); MagicPacket::isIn(p.data(), p.size(), own); }));
+            XCTAssert(({ const Packet p = magicPacket(full, before, after, all); MagicPacket::isIn(p.data(), p.size(), full); }));
+            XCTAssertFalse(({ const Packet p = magicPacket(other, before, after, all); MagicPacket::isIn(p.data(), p.size(), own); }));
+        }
+    }
+    Packet p = magicPacket(own, 28, 0, all);
+    for (size_t cut = 1; cut < 110; cut++) {                                    // never reads behind the end: the test's memory ends there, too
+        const Packet shorter(p.begin(), p.end() - cut);
+        XCTAssertFalse(MagicPacket::isIn(shorter.data(), shorter.size(), own));
+    }
+    for (size_t at = p.size() - MagicPacket::kLength; at < p.size(); at++) {    // one wrong byte anywhere in it
+        Packet damaged = p;
+        damaged[at] ^= 0x10;
+        XCTAssertFalse(MagicPacket::isIn(damaged.data(), damaged.size(), own));
+    }
+    p.insert(p.begin() + 14 + 28, 11, 0xff);                                    // more than six ff ahead
+    XCTAssert(MagicPacket::isIn(p.data(), p.size(), own));
+    XCTAssertFalse(MagicPacket::isIn(p.data(), 0, own));
+    XCTAssertFalse(({ const Packet ff(1500, 0xff); MagicPacket::isIn(ff.data(), ff.size(), own); }));
+}
+
+- (void)testListensWhileTheMachineSleeps
+{
+    Machine m;
+    const uint8_t group[6] = { 0x01, 0x00, 0x5e, 0x00, 0x00, 0xfb };
+    m.gem.setMulticast(group, 1);
+    m.gem.setPromiscuous(true);
+    m.hardware.arrive();
+    const uint32_t before = m.hardware.registers[Chip::kConfiguration];
+    XCTAssert(m.send(packet(1)));
+    XCTAssert(m.gem.listen());
+    m.hardware.arrive();
+    XCTAssertEqual(m.hardware.mask, 0, @"no interrupt comes");
+    XCTAssertEqual(m.hardware.control, Chip::kManagementOn | Chip::kReceiverOn);
+    XCTAssertEqual(m.hardware.registers[Chip::kConfiguration], before & ~(1u << 4 | Chip::kMulticastHash));
+    XCTAssertEqual(m.hardware.registers[Chip::kHashLow] | m.hardware.registers[Chip::kHashHigh], 0);
+
+    std::vector<Packet> seen;
+    const auto look = [&] {
+        m.gem.look([&](const uint8_t *data, uint32_t length, GEM::Checked) { seen.emplace_back(data, data + length); return true; });
+        m.hardware.arrive();
+    };
+    const uint32_t delayed = m.hardware.delayed;
+    look();
+    XCTAssert(seen.empty());
+    std::vector<Packet> sent;
+    for (uint32_t i = 0; i < 3 * kEntries; i++) {                               // a whole night of broadcasts
+        sent.push_back(packet(i));
+        XCTAssert(m.hardware.receive(sent.back()));
+        if (i % 100 == 99) {
+            look();
+        }
+    }
+    look();
+    XCTAssert(seen == sent);
+    XCTAssertFalse(m.hardware.line);
+    XCTAssertEqual(m.hardware.delayed, delayed, @"nobody may wait with interrupts off");
+
+    for (uint32_t i = 0; i < kEntries - 1; i++) {                               // more than the ring holds between two looks
+        m.hardware.receive(packet(i));
+    }
+    XCTAssertFalse(m.hardware.receive(packet(5000)));
+    look();
+    XCTAssert(m.hardware.receive(packet(5001)));
+    look();
+    XCTAssert(seen.back() == packet(5001));
+
+    m.gem.start();                                                              // awake again
+    m.hardware.arrive();
+    XCTAssertEqual(m.hardware.registers[Chip::kConfiguration], before);
+    XCTAssertNotEqual(m.hardware.registers[Chip::kHashLow] | m.hardware.registers[Chip::kHashHigh], 0);
+    XCTAssert(m.hardware.receive(packet(7)));
+    XCTAssertEqual(m.service().received, 1);
+    XCTAssertEqualObjects(m.violations(), @"");
+}
+
+- (void)testListeningToADeadLinkDoesNotHang
+{
+    Machine m;
+    XCTAssert(m.gem.listen());
+    m.hardware.arrive();
+    m.hardware.dead = true;
+    m.gem.look([](const uint8_t *, uint32_t, GEM::Checked) { return true; });
+    m.hardware.dead = false;
+    m.gem.stop();
+    m.hardware.arrive();
+    XCTAssertFalse(m.gem.listen());
 }
 
 // MARK: - The PHY and the link
