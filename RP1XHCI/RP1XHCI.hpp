@@ -90,6 +90,8 @@ public:
     AppleUSBRequestPool *createRequestPool(IOWorkLoop *workLoop, IOUSBHostIOSource *source) override;
 #endif
     IOReturn reset() override;
+    IOReturn lowerOnePowerStateTo(unsigned long state) override;
+    IOReturn raiseOnePowerStateTo(unsigned long state) override;
     UInt16 regRead16(unsigned long long base, unsigned int offset) override;
     UInt32 regRead32(unsigned long long base, unsigned int offset) override;
     UInt64 regRead64(unsigned long long base, unsigned int offset) override;
@@ -106,6 +108,9 @@ private:
     static bool serializePorts(void *target, void *, OSSerialize *serializer);
     static bool serializeEnumerations(void *target, void *, OSSerialize *serializer);
     static bool serializeFailures(void *target, void *, OSSerialize *serializer);
+    static UInt32 lookForKey(void *driver);
+    bool askInSleep(bool on);
+    void endLooking();
     static void cyclePower(thread_call_param_t self, thread_call_param_t);
 
     OSSharedPtr<IOMemoryMap> _registers;
@@ -127,6 +132,8 @@ private:
     };
     alignas(Prepared) uint8_t _controllerMemory[sizeof(Prepared)];
     Prepared *_prepared;
+    RP1Chip::SleepingPorts _sleepingPorts;
+    bool _looking;                                          ///< The kernel calls lookForKey() while the machine sleeps
     uint32_t _operational, _ports;                          ///< Where the operational registers start, and how many ports there are
     bool _isDWC3;
 };

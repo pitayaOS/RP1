@@ -88,8 +88,8 @@ public:
     virtual void getHardwareState() const;
     virtual void setPowerStateGated(unsigned long, IOService*);
     virtual void powerStateDidChangeToGated(unsigned long, unsigned long, IOService*);
-    virtual void lowerOnePowerStateTo(unsigned long);
-    virtual void raiseOnePowerStateTo(unsigned long);
+    virtual IOReturn lowerOnePowerStateTo(unsigned long);
+    virtual IOReturn raiseOnePowerStateTo(unsigned long);
     virtual void forcePowerGated(unsigned long, unsigned int);
     virtual void pmStopThreadCall(thread_call*);
     virtual void setPowerFloor(unsigned long);
@@ -194,8 +194,8 @@ public:
     virtual bool start(IOService*);
     virtual void stopThreadCallGated();
     virtual void setPowerStateGated(unsigned long, IOService*);
-    virtual void lowerOnePowerStateTo(unsigned long);
-    virtual void raiseOnePowerStateTo(unsigned long);
+    virtual IOReturn lowerOnePowerStateTo(unsigned long);
+    virtual IOReturn raiseOnePowerStateTo(unsigned long);
     virtual IOUSBHostDevice *createDevice(tInternalUSBHostConnectionSpeed, unsigned int, unsigned int);
     virtual void destroyDevice(IOUSBHostDevice*);
     virtual void registerHubGated(IOUSBHostDevice*, StandardUSB::HubDescriptor const*, tRegisterHubFlags);

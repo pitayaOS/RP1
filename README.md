@@ -21,7 +21,7 @@ Each driver's page says what it can do, its options and its limits.
 
 **Without `RP1Fan` nothing cools the board.**
 
-With macOS 27.3.1, Gigabit Ethernet, keyboards, mice and the fan work. USB disks, sound over USB and cameras are not tried there.
+With macOS 27.3.1, Gigabit Ethernet, keyboards, mice and the fan work. A USB stick is tried for reading only; sound over USB and cameras are not tried there.
 
 ## Building
 

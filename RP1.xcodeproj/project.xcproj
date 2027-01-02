@@ -619,9 +619,9 @@
         "INFOPLIST_FILE": "RP1XHCI/Info$(RP1_INFO_$(RP1_MACOS)).plist",
         "INFOPLIST_KEY_NSHumanReadableCopyright": "",
         "MACOSX_DEPLOYMENT_TARGET": "26.6",
-        "MARKETING_VERSION": "1.5",
+        "MARKETING_VERSION": "1.6",
         "MODULE_NAME": "io.xcr.RP1XHCI",
-        "MODULE_VERSION": "1.5.0",
+        "MODULE_VERSION": "1.6.2",
         "OTHER_CFLAGS": [
           "$(inherited)",
           "-mcpu=apple-a12",

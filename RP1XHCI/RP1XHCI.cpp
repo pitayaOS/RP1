@@ -10,6 +10,7 @@
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
+#include <IOKit/IOPlatformExpert.h>
 #if RP1_MACOS == 27
 #include "RP1RequestPool.hpp"
 #endif
@@ -136,11 +137,15 @@ bool RP1XHCI::start(IOService *provider)
         return false;
     }
     publishWhatIsRead();
+    // RP1 keeps its power while the machine sleeps, and the controllers their state. Apple's ports ask for this when they are made: only then is a device suspended in sleep.
+    // Without it each one counts as switched off: after the wake nobody resumes its pipes, and the first request to a disk is refused, so that it is set up anew while it is mounted.
+    setProperty("kUSBSleepSupported", kOSBooleanTrue);
     return super::start(provider);
 }
 
 void RP1XHCI::free()
 {
+    endLooking();
 #if RP1_MACOS == 26
     _commandPool.reset();
     _commandWorkLoop.reset();
@@ -472,6 +477,82 @@ IOReturn RP1XHCI::reset()
         }
     }
     return result;
+}
+
+// In sleep Apple's class halts the controller, and a halted one sends no interrupt. A PC is woken by PCI then, which RP1's controllers are no part of. But the kernel of
+// this board switches nothing off but the other cores, and asks its drivers every 30 ms whether somebody wants the machine: so the ports are looked at. What Apple's class
+// does stays as it is, and it finds the device's signal by itself when it goes on.
+
+/// Each port's state, for the log: "1 empty, 2 U3, 3 empty".
+struct PortStates {
+    char text[128] = "";
+
+    PortStates(uint32_t operational, const DeviceRegisters &registers, uint32_t ports)
+    {
+        for (uint32_t number = 1, used = 0; number <= ports && used < sizeof(text); number++) {
+            const auto port = RP1Chip::Port::read(operational, registers, number);
+            used += static_cast<uint32_t>(snprintf(text + used, sizeof(text) - used, "%s%u %s", number == 1 ? "" : ", ", number, port.isConnected() || port.status == ~0u ? port.link() : "empty"));
+        }
+    }
+};
+
+/// The states are AppleUSBHostController's: 0 off, 1 asleep, 2 suspended, 3 and 4 on.
+IOReturn RP1XHCI::lowerOnePowerStateTo(unsigned long state)
+{
+    endLooking();
+    const IOReturn result = super::lowerOnePowerStateTo(state);
+    if (state == 1 && result == kIOReturnSuccess) {
+        const DeviceRegisters registers(_registers.get());
+        _sleepingPorts.begin(_operational, registers, _ports);
+        const bool isEmpty = _sleepingPorts.watched == 0;
+        _looking = !isEmpty && askInSleep(true);
+        const PortStates states(_operational, registers, _ports);
+        PiDetail("%s: asleep, ports: %s; %s", getProvider()->getName(), states.text, isEmpty ? "nothing is plugged in" : _looking ? "a device can wake the machine" : "nobody looks");
+        if (!isEmpty && !_looking) {
+            PiError("%s: the kernel does not look at the ports in sleep: NO KEY WAKES THE MACHINE", getProvider()->getName());
+        } else if (_sleepingPorts.awake() != 0) {
+            PiError("%s: ports %x are not suspended, though the machine sleeps: their devices cannot wake it (%s)", getProvider()->getName(), _sleepingPorts.awake(), states.text);
+        }
+    }
+    return result;
+}
+
+IOReturn RP1XHCI::raiseOnePowerStateTo(unsigned long state)
+{
+    const bool looked = _looking;
+    endLooking();
+    if (looked) {
+        const PortStates states(_operational, DeviceRegisters(_registers.get()), _ports);
+        PiDetail("%s: wakes after %u looks, ports: %s", getProvider()->getName(), _sleepingPorts.looks, states.text);
+    }
+    if (const auto &[number, status] = _sleepingPorts.woken; looked && number != 0) {
+        PiDetail("%s: port %u asked for waking at look %u: %08x, and %08x when the sleep began", getProvider()->getName(), number, _sleepingPorts.looks, status,
+            _sleepingPorts.before[number - 1]);
+    }
+    return super::raiseOnePowerStateTo(state);
+}
+
+/// In sleep, with interrupts off and all else standing still: registers and our own memory only.
+UInt32 RP1XHCI::lookForKey(void *driver)
+{
+    auto self = static_cast<RP1XHCI *>(driver);
+    return self->_sleepingPorts.look(self->_operational, DeviceRegisters(self->_registers.get())) ? 1 : 0;      // a person
+}
+
+/// False: this kernel does not ask, or all its places are taken.
+bool RP1XHCI::askInSleep(bool on)
+{
+    OSSharedPtr<const OSSymbol> name(OSSymbol::withCStringNoCopy("bcm2712-wake-check"), OSNoRetain);
+    return name && getPlatform()->callPlatformFunction(name.get(), false, reinterpret_cast<void *>(&RP1XHCI::lookForKey), this, reinterpret_cast<void *>(on ? 1ul : 0ul),
+                                                       const_cast<char *>("USB")) == kIOReturnSuccess;
+}
+
+void RP1XHCI::endLooking()
+{
+    if (_looking) {
+        _looking = false;
+        askInSleep(false);
+    }
 }
 
 UInt16 RP1XHCI::regRead16(unsigned long long base, unsigned int offset)

@@ -1,12 +1,12 @@
 # RP1XHCI
 
-USB for macOS on the Raspberry Pi 5: an IOKit driver in C++ for the two USB controllers in RP1, the board's I/O chip. Each is a Synopsys DWC3 whose host side is a standard xHCI. Apple's own driver, AppleUSBXHCI, runs the controller, unpatched; this kext is what lies between that driver and RP1. Version 1.5.0.
+USB for macOS on the Raspberry Pi 5: an IOKit driver in C++ for the two USB controllers in RP1, the board's I/O chip. Each is a Synopsys DWC3 whose host side is a standard xHCI. Apple's own driver, AppleUSBXHCI, runs the controller, unpatched; this kext is what lies between that driver and RP1. Version 1.6.2.
 
 There are two programs of it, as Apple's USB classes differ: one for macOS 26.5 (25F71) and 26.7.5 (25G450), one for macOS 27.3.1 (26C91). Neither loads in the other's macOS. [Building](Building.md#building) says how each is made. It also needs [RP1](RP1.md), which publishes the nubs it runs on. The nodes are in `DeviceTree/usb-rp1.dtsi`. The rest is under "What it needs".
 
 ## What works
 
-With macOS 27.3.1 only keyboards and mice are tried, not disks, hubs, sound or cameras.
+With macOS 27.3.1 keyboards, mice and a stick at 5 Gbit/s are tried, the stick only for reading; not hubs, sound or cameras.
 
 | What | |
 |---|---|
@@ -16,6 +16,7 @@ With macOS 27.3.1 only keyboards and mice are tried, not disks, hubs, sound or c
 | A USB 3 hub, with an SSD and a keyboard on it | yes |
 | Network adapters | one for Apple's ECM driver works, at 480 Mbit/s. An ASIX AX88179 does not work: macOS has no driver for it |
 | Plugged in and pulled by hand | yes, but see below for disks |
+| Sleep | with macOS 27.3.1: disks stay mounted, a key wakes the computer, and the keyboard goes on typing. See [Sleep](#sleep) |
 | Over-current | macOS switches the ports off and on again |
 | A controller that does not answer in time | macOS sets it back and looks for its devices again |
 | Sound, cameras | no promise that they work |
@@ -29,6 +30,17 @@ With macOS 27.3.1 only keyboards and mice are tried, not disks, hubs, sound or c
 - **All four ports have one power switch.** An over-current at one switches off all of them.
 - **With all cores busy, an ordinary program can wait 125 ms for an answer.** The controller and the device go on meanwhile; it is the scheduler. A program that cannot wait needs a higher quality of service.
 - **For programmers: a buffer of a page or more should begin and end on a line of 64 bytes,** and so should every buffer for isochronous transfers (sound, cameras). Otherwise what a device sends into its first or last bytes can be lost without an error, if something beside them in memory is written meanwhile. Shorter transfers are safe; "How it works" says why.
+
+## Sleep
+
+While the computer sleeps the ports keep their power, and each device is suspended, not switched off. So a disk is the same disk afterwards and stays mounted, and a keyboard needs nothing to go on.
+
+- **A key wakes the computer.** That needs a kernel that lets its drivers look at their devices in sleep; pitayaOS's has it. Without one the log says `NO KEY WAKES THE MACHINE` at each sleep, and only the alarm or another driver wakes it.
+- **A device that is plugged in or pulled wakes nobody.**
+- **If a controller loses its state in sleep,** the log says `save state failed` after the wake. macOS then sets it and all its devices up anew, and a mounted disk is gone as if it had been pulled.
+- **Not tried:** a disk that is written to just before the sleep and after it, hubs, and sleep with macOS 26.
+
+Two lines in the log tell each port's state: on the way down, `asleep, ports: 1 empty, 2 U3, 3 U3; a device can wake the machine`, and on the way up, `wakes after … looks`. U3 is suspended. `ports … are not suspended` is an error: those devices cannot wake the computer.
 
 ## A device that hangs
 

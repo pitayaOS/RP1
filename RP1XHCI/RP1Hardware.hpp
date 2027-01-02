@@ -49,6 +49,67 @@ struct Port {
     bool isConnected() const { return status != ~0u && (status & bit(0)) != 0; }
 };
 
+/// Which device asks for waking while the machine sleeps. Its port was put into U3 before, and leaves it by itself when the device signals, also while the controller is halted
+/// (chapter 4.15.2). Reading that changes nothing, so Apple's driver finds the port as if nobody had looked. A device that is plugged in or pulled wakes nobody.
+/// A port that is left on is looked at too: it may still be on its way into U3.
+struct SleepingPorts {
+    static constexpr uint32_t kMost = 32;
+    uint32_t watched = 0;       ///< One bit for each port that had a device when the sleep began and has kept it since
+    uint32_t suspended = 0;     ///< Those of them that have been in U3: only they can say that a device asks
+    uint32_t looks = 0;
+    uint32_t before[kMost] = { };                           ///< PORTSC of each port when the sleep began
+    struct { uint32_t number, status; } woken = { 0, 0 };   ///< The port that asked first, from 1, and its PORTSC then. 0: none
+
+    template <class Registers>
+    void begin(uint32_t operational, const Registers &registers, uint32_t ports)
+    {
+        *this = { };
+        for (uint32_t number = 1; number <= ports && number <= kMost; number++) {
+            const Port port = Port::read(operational, registers, number);
+            before[number - 1] = port.status;
+            if (port.isConnected()) {
+                watched |= bit(number - 1);
+                if (state(port) == kU3 || state(port) == kResume) {     // the key may have been quicker than we
+                    suspended |= bit(number - 1);
+                }
+            }
+        }
+    }
+
+    /// Waits for nothing, so it may be called with interrupts off.
+    template <class Registers>
+    bool look(uint32_t operational, const Registers &registers)
+    {
+        looks++;
+        for (uint32_t left = watched; left != 0; left &= left - 1) {
+            const uint32_t index = static_cast<uint32_t>(__builtin_ctz(left));
+            const Port port = Port::read(operational, registers, index + 1);
+            if (port.status == ~0u) {
+                return false;                                       // RP1 does not answer
+            }
+            if (!port.isConnected() || (port.status & kConnectChange) != 0) {
+                watched &= ~bit(index);
+                suspended &= ~bit(index);
+            } else if (state(port) == kU3) {
+                suspended |= bit(index);
+            } else if (state(port) == kResume || ((suspended & bit(index)) != 0 && (state(port) == kRecovery || state(port) == kU0))) {
+                if (woken.number == 0) {
+                    woken = { index + 1, port.status };
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// The ports whose device cannot ask for waking, unless they are suspended later.
+    uint32_t awake() const { return watched & ~suspended; }
+
+private:
+    static constexpr uint32_t kU0 = 0, kU3 = 3, kRecovery = 8, kResume = 15, kConnectChange = bit(17);
+    static uint32_t state(const Port &port) { return port.status >> 5 & 0xf; }
+};
+
 /// Does an event wait that nobody has taken? For the log, when Apple's driver has missed one (chapters 5.3.8 and 5.5.2). Reading it changes nothing.
 struct Waiting {
     uint32_t management = ~0u;  ///< IMAN of the first interrupter: bit 0 says that an interrupt is pending. The status register's bit for that stays, as nobody clears it

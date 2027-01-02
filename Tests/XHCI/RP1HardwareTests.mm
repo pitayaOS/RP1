@@ -78,6 +78,85 @@ struct Registers {
     XCTAssert(registers.unknown.empty());
 }
 
+- (void)testADeviceWakesTheMachine
+{
+    constexpr uint32_t kSuspended = 0x1263, kAwake = 0x1203, kEmpty = 0x2a0;
+    Registers registers;
+    const auto status = [&](uint32_t number) -> uint32_t & { registers.values[0x414 + 0x10 * number] = 0; return registers.values[0x410 + 0x10 * number]; };
+    const auto fallAsleep = [&](std::vector<uint32_t> ports) {
+        for (uint32_t i = 0; i < 4; i++) {
+            status(i + 1) = i < ports.size() ? ports[i] : kEmpty;
+        }
+        RP1Chip::SleepingPorts sleeping;
+        sleeping.begin(0x20, registers, 4);
+        return sleeping;
+    };
+    // The key's signal on USB 2, 3 and after the link is up again, with the bit for the change and without it
+    for (const uint32_t woken : { 0x13e1u, 0x4013e1u, 0x1303u, 0x401303u, 0x1203u, 0x401203u }) {
+        for (uint32_t number = 1; number <= 4; number++) {
+            std::vector<uint32_t> ports(4, kSuspended);
+            auto sleeping = fallAsleep(ports);
+            XCTAssertEqual(sleeping.suspended, 0xf);
+            for (int i = 0; i < 100; i++) {
+                XCTAssertFalse(sleeping.look(0x20, registers));
+            }
+            status(number) = woken;
+            XCTAssert(sleeping.look(0x20, registers), "%08x at port %u", woken, number);
+            XCTAssert(sleeping.look(0x20, registers), "and it stays so");
+            XCTAssertEqual(sleeping.woken.number, number);
+            XCTAssertEqual(sleeping.woken.status, woken);
+            XCTAssertEqual(sleeping.before[number - 1], kSuspended);
+            XCTAssertEqual(sleeping.looks, 102u);
+        }
+    }
+    // Quicker than we
+    XCTAssert(({ auto sleeping = fallAsleep({ kEmpty, 0x13e1 }); sleeping.look(0x20, registers); }));
+    // Empty ports say nothing, and nobody has to look at them
+    auto sleeping = fallAsleep({ kEmpty, 0x80 });
+    XCTAssertEqual(sleeping.watched, 0);
+    XCTAssertEqual(sleeping.awake(), 0);
+    XCTAssertFalse(sleeping.look(0x20, registers));
+    // One that is left on is looked at, but does not wake by being on, nor by its link's own repairs. Once it is suspended it can
+    sleeping = fallAsleep({ kAwake, kEmpty, kSuspended });
+    XCTAssertEqual(sleeping.watched, 5);
+    XCTAssertEqual(sleeping.awake(), 1);
+    for (const uint32_t on : { kAwake, 0x1303u, 0x401303u, 0x1223u, 0x1243u, kAwake }) {
+        status(1) = on;
+        XCTAssertFalse(sleeping.look(0x20, registers), "%08x", on);
+    }
+    status(1) = kSuspended;
+    XCTAssertFalse(sleeping.look(0x20, registers));
+    XCTAssertEqual(sleeping.awake(), 0);
+    status(1) = kAwake;
+    XCTAssert(sleeping.look(0x20, registers));
+    XCTAssertEqual(sleeping.woken.number, 1);
+    // Or it went there and asked between two looks
+    sleeping = fallAsleep({ kAwake });
+    status(1) = 0x13e1;
+    XCTAssert(sleeping.look(0x20, registers));
+    // Pulled, plugged in anew, or both between two looks: nobody wakes, not later either
+    for (const uint32_t changed : { 0x202a0u, 0x2a0u, 0x21203u, 0x212e1u }) {
+        sleeping = fallAsleep({ kSuspended, kSuspended });
+        status(1) = changed;
+        XCTAssertFalse(sleeping.look(0x20, registers), "%08x", changed);
+        status(1) = kAwake;
+        XCTAssertFalse(sleeping.look(0x20, registers), "%08x", changed);
+        status(2) = 0x13e1;
+        XCTAssert(sleeping.look(0x20, registers), "the other one still can");
+    }
+    // RP1 does not answer for a moment
+    sleeping = fallAsleep({ kSuspended });
+    status(1) = ~0u;
+    XCTAssertFalse(sleeping.look(0x20, registers));
+    status(1) = 0x13e1;
+    XCTAssert(sleeping.look(0x20, registers));
+    status(1) = ~0u;
+    sleeping.begin(0x20, registers, 4);
+    XCTAssertEqual(sleeping.watched, 0);
+    XCTAssertEqual(sleeping.suspended, 0);
+    XCTAssert(registers.unknown.empty());
+}
+
 - (void)testSaysWhetherAnEventWaits
 {
     const struct { uint32_t management, dequeue; const char *words; } kinds[] = { { 2, 0x1000, "no event waits" }, { 3, 0x1008, "an event waits that nobody has taken" },
