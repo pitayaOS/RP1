@@ -957,6 +957,182 @@ using Curve = FanControl::Curve;
     XCTAssertEqual(board.duty(), kSlow);
 }
 
+- (void)testStandsStillInSleepUntilItIsWarm
+{
+    Board board;
+    auto fan = board.fan();
+    fan.start();
+    SleepWatch sleep;
+    XCTAssertEqual(sleep.take().updates, 0u);
+    const auto look = [&](Temperature temperature, uint32_t rpm) {
+        board.setTemperature(temperature);
+        board.setRotation(rpm);
+        for (unsigned i = 0; i < SleepWatch::kEvery; i++) {
+            if (sleep.isDue()) {
+                board.reads = 0;
+                const auto state = fan.updateInSleep(sleep.control, [&](uint32_t us) { board.waited += us; });
+                sleep.count(state.temperature, state.speed, state.fault);
+            }
+        }
+        return board.duty();
+    };
+    board.setTemperature(51'000);
+    board.update(fan);
+    XCTAssertEqual(look(51'000, kRunning), 0, "at once");
+    XCTAssertEqual(look(64'000, 0), 0);
+    XCTAssertEqual(look(66'000, 0), 502, "128 of 255");
+    XCTAssertEqual(look(66'000, kRunning), 502);
+    XCTAssertEqual(look(56'000, kRunning), 502, "the lowest curve's hysteresis");
+    XCTAssertEqual(look(54'000, kRunning), 0);
+    XCTAssertEqual(look(64'000, 0), 0);
+    XCTAssertEqual(look(69'000, 0), 702);
+    XCTAssertEqual(look(76'000, kRunning), 1000);
+    XCTAssertEqual(look(50'000, kRunning), 0);
+    const auto report = sleep.take();
+    XCTAssertEqual(report.updates, 10u);
+    XCTAssertEqual(report.turning, 5u);
+    XCTAssertEqual(report.faults, 0u);
+    XCTAssertEqualWithAccuracy(report.first, 51'000, 550);
+    XCTAssertEqualWithAccuracy(report.last, 50'000, 550);
+    XCTAssertEqual(report.coldest, report.last);
+    XCTAssertEqualWithAccuracy(report.hottest, 76'000, 550);
+    XCTAssertEqual(report.slowest, 0u);
+    XCTAssertEqual(report.fastest, 255u);
+    XCTAssertEqual(sleep.take().updates, 0u);
+    XCTAssert(sleep.isDue(), "the next sleep begins anew");
+}
+
+- (void)testAFaultInSleepMeansFullSpeed
+{
+    SleepControl control;
+    XCTAssertEqual(control.update(45'000, 0), 0u);
+    XCTAssert(control.fault() == Fault::none, "a fan that is off does not turn");
+    for (const Temperature wrong : { kNoTemperature, -1, 125'001 }) {
+        XCTAssertEqual(control.update(wrong, 0), 255u);
+        XCTAssert(control.fault() == (wrong == kNoTemperature ? Fault::noTemperature : Fault::badTemperature));
+        XCTAssertNotEqual(control.update(60'000, kRunning), 0u, "right again, but not cold");
+        XCTAssertEqual(control.update(54'000, kRunning), 0u);
+    }
+    // It does not start: full speed after three looks, and the curve again when it turns
+    XCTAssertEqual(control.update(66'000, 0), 128u);
+    XCTAssertEqual(control.update(66'000, 0), 128u);
+    XCTAssertEqual(control.update(66'000, 0), 255u);
+    XCTAssert(control.fault() == Fault::noRotation);
+    XCTAssertEqual(control.update(66'000, 0), 255u);
+    XCTAssertEqual(control.update(66'000, kRunning), 128u);
+    XCTAssert(control.fault() == Fault::none);
+    XCTAssertEqual(control.update(66'000, 30'000), 255u);
+    XCTAssert(control.fault() == Fault::badRotation);
+    // From 75 degrees on it is at full speed, whatever was before
+    for (Temperature from = 20'000; from < 75'000; from += 500) {
+        SleepControl another;
+        another.update(from, kRunning);
+        XCTAssertEqual(another.update(75'000, kRunning), 255u);
+    }
+    // Never off from 65 degrees on
+    SleepControl walk;
+    std::mt19937 random(1);
+    for (int i = 0; i < 100'000; i++) {
+        const Temperature temperature = 30'000 + static_cast<Temperature>(random() % 60'000);
+        const uint32_t speed = walk.update(temperature, kRunning);
+        XCTAssert(temperature < SleepControl::kOn || speed >= 128);
+        XCTAssert(temperature >= SleepControl::kOff || speed == 0);
+    }
+}
+
+/// It has stood still, and that is no fault, or it is still running down. But it has to turn again soon.
+- (void)testAfterASleepTheFanStartsWithoutNoise
+{
+    for (const std::vector<uint32_t> &after : { std::vector<uint32_t> { 0, 0, 0 }, { 0, 1500, kRunning }, { 900, 0, 0 }, { kRunning, kRunning, kRunning } }) {
+        for (const bool turns : { true, false }) {
+            Board board;
+            auto fan = board.fan();
+            fan.start();
+            board.update(fan);
+            XCTAssertEqual(board.duty(), kSlow);
+            SleepControl sleep;
+            fan.updateInSleep(sleep, [](uint32_t) { });
+            XCTAssertEqual(board.duty(), 0);
+            for (const uint32_t rpm : after) {
+                board.setRotation(rpm);
+                const auto state = board.update(fan);
+                XCTAssert(state.fault == Fault::none);
+                XCTAssertEqual(state.speed, 102u, "enough to start it");
+                XCTAssert(state.presence == FanControl::Presence::yes);
+            }
+            board.setRotation(turns ? kRunning : 0);
+            const auto state = board.update(fan);
+            XCTAssertEqual(state.speed, turns ? 64u : 255u);
+            XCTAssert(state.fault == (turns ? Fault::none : Fault::noRotation));
+        }
+    }
+    // Warm after the wake: the curve counts. A fault does too
+    Board board;
+    auto fan = board.fan();
+    fan.start();
+    SleepControl sleep;
+    fan.updateInSleep(sleep, [](uint32_t) { });
+    board.setRotation(0);
+    board.setTemperature(65'000);
+    XCTAssertEqual(board.update(fan).speed, 204u);
+    board.setMonitor(0);
+    XCTAssertEqual(board.update(fan).speed, 255u);
+}
+
+- (void)testAHaltInSleepIsLouder
+{
+    Board board;
+    auto fan = board.fan();
+    fan.start();
+    SleepControl sleep;
+    fan.updateInSleep(sleep, [](uint32_t) { });
+    XCTAssertEqual(board.duty(), 0);
+    fan.holdFullSpeed();                                // a panic
+    XCTAssertEqual(board.duty(), 1000);
+    fan.updateInSleep(sleep, [](uint32_t) { });
+    XCTAssertEqual(board.duty(), 1000);
+}
+
+/// The machine may fall asleep in the middle of an update, which goes on after the wake.
+- (void)testSleepsWhereverAnUpdateIs
+{
+    for (const bool changed : { false, true }) {        // with the fan's settings gone, an update starts it again and writes the most
+        for (unsigned at = 1, met = 1; met != 0; at++) {
+            Board board;
+            auto fan = board.fan();
+            fan.start();
+            board.setTemperature(51'000);
+            board.update(fan);
+            if (changed) {
+                board.values[Board::pwm][0x44] = 0;
+            }
+            unsigned writes = 0;
+            met = 0;
+            SleepControl sleep;
+            board.beforeWrite = [&] {
+                if (++writes == at) {
+                    met++;
+                    board.beforeWrite = nullptr;
+                    fan.updateInSleep(sleep, [](uint32_t) { });
+                    XCTAssertEqual(board.duty(), 0, "in sleep, at write %u", at);
+                    board.setRotation(0);
+                }
+            };
+            board.update(fan);
+            board.beforeWrite = nullptr;
+            if (met == 0) {
+                XCTAssertGreaterThan(at, 2u);           // the update had fewer writes than that: each of them has been met
+                break;
+            }
+            const auto state = board.update(fan);       // until now it may stand still, for two seconds
+            XCTAssertEqual(state.speed, 102u, "at write %u", at);
+            XCTAssertEqual(board.duty(), 400, "at write %u", at);
+            XCTAssert(state.fault == Fault::none, "at write %u", at);
+            XCTAssertLessThan(at, 50u);
+        }
+    }
+}
+
 - (void)testHoldsFullSpeed
 {
     Board board;

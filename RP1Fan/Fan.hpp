@@ -18,6 +18,58 @@
 
 static_assert(kNoTemperature == RP1Chip::kNoTemperature);
 
+/// What the fan did while the machine slept. The kernel asks every 30 ms then whether somebody wants the machine, and the fan uses every 67th of those calls, one in two
+/// seconds, for an updateInSleep(). Nothing can be logged meanwhile, so this keeps it for afterwards.
+class SleepWatch
+{
+public:
+    static constexpr uint32_t kEvery = 67;
+
+    struct Report {
+        uint32_t updates = 0;                           ///< 0: the machine did not sleep
+        uint32_t turning = 0;                           ///< So many of them let the fan turn
+        uint32_t faults = 0;                            ///< So many of them found one
+        Temperature first = kNoTemperature, last = kNoTemperature, coldest = kNoTemperature, hottest = kNoTemperature;      ///< Of those that had one
+        uint32_t slowest = FanControl::kFull, fastest = 0;
+    };
+
+    /// Once with each call. The first is due at once.
+    bool isDue() { return _calls++ % kEvery == 0; }
+
+    void count(Temperature temperature, uint32_t speed, FanControl::Fault fault)
+    {
+        _report.updates++;
+        _report.turning += speed != 0;
+        _report.faults += fault != FanControl::Fault::none;
+        _report.slowest = speed < _report.slowest ? speed : _report.slowest;
+        _report.fastest = speed > _report.fastest ? speed : _report.fastest;
+        if (fault == FanControl::Fault::noTemperature || fault == FanControl::Fault::badTemperature) {
+            return;
+        }
+        if (_report.first == kNoTemperature) {
+            _report.first = _report.coldest = _report.hottest = temperature;
+        }
+        _report.last = temperature;
+        _report.coldest = temperature < _report.coldest ? temperature : _report.coldest;
+        _report.hottest = temperature > _report.hottest ? temperature : _report.hottest;
+    }
+
+    /// The speeds of this sleep
+    SleepControl control;
+
+    /// After the wake. The next sleep begins anew.
+    Report take()
+    {
+        const Report report = _report;
+        *this = SleepWatch();
+        return report;
+    }
+
+private:
+    uint32_t _calls = 0;
+    Report _report;
+};
+
 template <class Registers>
 class Fan
 {
@@ -102,11 +154,13 @@ public:
         State state;
         state.temperature = _hardware.temperature(delay);
         state.rpm = _hardware.rpm();
+        const bool starting = _starting > 0;                        // it has stood still in sleep
+        _starting -= starting;                                      // here, before any write: a sleep that comes in the middle of this sets it anew, and that has to stay
         state.before = _held || !_follows ? FanControl::kFull : _speed;
         state.restarted = !_hardware.inOrder();
         _follows = !state.restarted || _hardware.start();
         state.follows = _follows;
-        state.speed = _control.update(state.temperature, state.rpm, _wish.update(), state.before != FanControl::kFull && !state.restarted);
+        state.speed = _control.update(state.temperature, state.rpm, _wish.update(), state.before != FanControl::kFull && !state.restarted, starting);
         state.fault = _control.fault();
         state.presence = _control.presence();
         _fast = state.before <= kSlow && state.rpm >= kFast && state.fault == FanControl::Fault::none ? _fast + (_fast < kLooks) : 0;
@@ -128,6 +182,34 @@ public:
         return state;
     }
 
+    /// The same while the machine sleeps, where the fan may stand still. It is called although an update() may stand still in the middle: that one goes on after the wake, and at
+    /// worst sets its older speed until the next. That next one knows that the fan has stood still.
+    struct Asleep {
+        Temperature temperature;
+        uint32_t speed;
+        FanControl::Fault fault;
+    };
+    template <class Delay>
+    Asleep updateInSleep(SleepControl &control, Delay delay)
+    {
+        const Temperature temperature = _hardware.temperature(delay);
+        uint32_t speed = control.update(temperature, _hardware.rpm());
+        if (!_hardware.inOrder()) {
+            (void)_hardware.start();                                // if that does not work, full speed stays
+        }
+        if (_held) {
+            speed = FanControl::kFull;
+        }
+        _hardware.setSpeed(speed);
+        barrier();
+        if (_held) {
+            _hardware.setSpeed(FanControl::kFull);
+        }
+        _speed = speed;
+        _starting = kStarts;
+        return { temperature, speed, control.fault() };
+    }
+
     template <class Delay>
     Temperature temperature(Delay delay) const { return _hardware.temperature(delay); }
 
@@ -137,6 +219,7 @@ private:
 
     static constexpr uint32_t kSlow = 128, kFast = 7'000;   ///< The Active Cooler turns with 9000 to 9900 rpm at 255, and with some 4000 at 102
     static constexpr unsigned kLooks = 5;                   ///< It needs some seconds to get slower
+    static constexpr unsigned kStarts = 3;                  ///< After a sleep, so many looks until it has to turn again
 
     const RP1Chip::FanRegisters<Registers> _registers;
     RP1Chip::FanHardware<Registers> _hardware;
@@ -145,6 +228,7 @@ private:
     uint32_t _speed = FanControl::kFull;    // as start() leaves it
     bool _follows = false;
     unsigned _fast = 0;                     // looks one after the other
+    unsigned _starting = 0;                 // looks that are left for the fan to turn again
     volatile bool _held = false;
 };
 

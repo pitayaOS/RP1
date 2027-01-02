@@ -8,6 +8,7 @@
 
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
 #include <pexpert/pexpert.h>
 #include "RP1Fan.hpp"
 #include "Log.hpp"
@@ -44,6 +45,7 @@ bool RP1Fan::init(OSDictionary *properties)
         return false;
     }
     new (&_curves) CurveHolder();
+    new (&_sleep) SleepWatch();
     _lock = IOLockAlloc();
     return _lock != nullptr;
 }
@@ -86,6 +88,8 @@ bool RP1Fan::start(IOService *provider)
         stop(provider);
         return false;
     }
+    _asked = askInSleep(true);
+    PiDetail("%s", _asked ? "it is looked after in sleep too" : "this kernel does not call in sleep: then it stays as it is");
     const Temperature temperature = shown(_fan->temperature(delay));
     PiBasic("started at %d.%d degrees, on RP1's nub", temperature / 1000, temperature % 1000 / 100);
     setProperty(kHaltRestart, 0ull, 32);
@@ -108,6 +112,10 @@ bool RP1Fan::willTerminate(IOService *provider, IOOptionBits options)
 void RP1Fan::stop(IOService *provider)
 {
     end();
+    if (_asked) {
+        _asked = false;
+        askInSleep(false);
+    }
     if (_timer) {
         _timer->cancelTimeout();
         _workLoop->removeEventSource(_timer.get());     // after this, update() does not run any more
@@ -209,8 +217,36 @@ const char *RP1Fan::doesNotFollow() const
                           : "RP1 does not answer, or not always: THE FAN MAY STAY AS IT WAS, SLOW OR STANDING STILL. Another try in two seconds";
 }
 
+/// In sleep, with interrupts off and all else standing still: registers and our own memory only, no lock and no log.
+UInt32 RP1Fan::updateInSleep(void *driver)
+{
+    auto self = static_cast<RP1Fan *>(driver);
+    if (self->_sleep.isDue()) {
+        const auto state = self->_fan->updateInSleep(self->_sleep.control, delay);
+        self->_sleep.count(state.temperature, state.speed, state.fault);
+    }
+    return 0;                                           // nobody wants the machine
+}
+
+/// False: this kernel does not call, or all its places are taken.
+bool RP1Fan::askInSleep(bool on)
+{
+    OSSharedPtr<const OSSymbol> name(OSSymbol::withCStringNoCopy("bcm2712-wake-check"), OSNoRetain);
+    return name && getPlatform()->callPlatformFunction(name.get(), false, reinterpret_cast<void *>(&RP1Fan::updateInSleep), this, reinterpret_cast<void *>(on ? 1ul : 0ul),
+                                                       const_cast<char *>("fan")) == kIOReturnSuccess;
+}
+
 void RP1Fan::update(IOTimerEventSource *)
 {
+    if (const auto slept = _sleep.take(); slept.updates > 0) {
+        const auto tenths = [](Temperature temperature) { return shown(temperature) / 100; };
+        const int first = tenths(slept.first), last = tenths(slept.last), coldest = tenths(slept.coldest), hottest = tenths(slept.hottest);
+        PiDetail("slept: %d.%d degrees at first, %d.%d at the wake, %d.%d to %d.%d between; the fan turned at %u of %u looks, speed %u to %u of 255", first / 10, first % 10, last / 10, last % 10,
+            coldest / 10, coldest % 10, hottest / 10, hottest % 10, slept.turning, slept.updates, slept.slowest, slept.fastest);
+        if (slept.faults > 0) {
+            PiError("in sleep %u of %u looks found a fault: full speed then", slept.faults, slept.updates);
+        }
+    }
     FanControl::Curve curve;
     bool isNew = false, isThere = false;
     const uint64_t number = withCurves([&](CurveHolder &curves) {

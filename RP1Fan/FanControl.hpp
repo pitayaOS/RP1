@@ -7,11 +7,13 @@
 //
 //  How fast the fan turns: a speed from the temperature and from what the fan reports. Logic only, no registers and no kernel.
 //
-//  Nothing else cools the board, so there are two rules. The fan never stops. And whatever cannot be right means full speed, until
+//  Nothing else cools the board, so there are two rules. The fan never stops while the machine is awake. And whatever cannot be right means full speed, until
 //  everything has been right for a while.
 //
 //  An app may have a curve of its own instead of the driver's. It may be a slower one: many who want a curve want less noise. But below it
 //  is a third curve, the lowest: the higher of the two speeds counts, whatever the app's says. All three go on by themselves.
+//
+//  While the machine sleeps the fan stands still, as a sleeping Mac is silent, unless the processor gets warm: SleepControl, at the end.
 //
 //  While somebody listens with a microphone, another driver may wish for quiet. Then the lowest curve counts alone, for about two minutes if there is no other wish.
 //
@@ -83,6 +85,9 @@ public:
     /// A fan that is too slow to go on needs some seconds to stand still. So many updates after a wish for quiet has made it slower, a standstill is still the wish's doing.
     static constexpr unsigned kCoasting = 5;
 
+    /// What surely gets a fan going that stands still. Raspberry Pi's own curve starts it with 75.
+    static constexpr uint32_t kStarting = 102;
+
     /// An app's curve: speeds from 64 to kFull that never fall, the first step from 0.
     static constexpr unsigned kMostSteps = 8;
     static constexpr Temperature kLatest = 85'000;
@@ -145,9 +150,14 @@ public:
     bool quietEnded() const { return _quietEnded; }
 
     /// The speed from now on. `obeyed`: until now the fan has had the speed that the last update asked for. If it was at full speed instead, or its settings were wrong,
-    /// it says nothing about that speed when it stands still.
-    uint32_t update(Temperature temperature, uint32_t rpm, bool quiet = false, bool obeyed = true)
+    /// it says nothing about that speed when it stands still. `starting`: the fan was told to stand still until just now. It may do so for a moment more, or may still be
+    /// running down; it gets a speed with which it starts.
+    uint32_t update(Temperature temperature, uint32_t rpm, bool quiet = false, bool obeyed = true, bool starting = false)
     {
+        if (starting) {
+            const uint32_t speed = update(temperature, rpm != 0 ? rpm : 1, quiet, false);       // as if it turned
+            return speed > kStarting ? speed : kStarting;
+        }
         if (rpm > 0 && rpm <= kFastest) {
             _presence = Presence::yes;
         } else if (rpm == 0 && _presence == Presence::unknown) {
@@ -243,6 +253,51 @@ private:
     unsigned _quietLately = 0;                          // for so many updates more a standstill is the wish's doing
     Fault _fault = Fault::none;
     Presence _presence = Presence::unknown;
+    friend class SleepControl;
+};
+
+/// The speed while the machine sleeps, 0 as the rule. From kOn degrees on the lowest curve counts, which then begins with 128, until it is colder than kOff.
+class SleepControl
+{
+public:
+    static constexpr Temperature kOn = 65'000, kOff = 55'000;
+    static constexpr unsigned kPatience = 3;            ///< So many looks a fan may need until it turns
+
+    /// A look. `rpm`: what the fan reports for the speed of the last one.
+    uint32_t update(Temperature temperature, uint32_t rpm)
+    {
+        _fault = temperature == kNoTemperature ? FanControl::Fault::noTemperature
+            : temperature < FanControl::kColdest || temperature > FanControl::kHottest ? FanControl::Fault::badTemperature
+            : rpm > FanControl::kFastest ? FanControl::Fault::badRotation : FanControl::Fault::none;
+        if (_fault == FanControl::Fault::noTemperature || _fault == FanControl::Fault::badTemperature) {
+            _turns = true;                              // and when the sensor is right again, until it is cold
+            _still = 0;
+            return FanControl::kFull;
+        }
+        if (temperature >= kOn) {
+            _turns = true;
+        } else if (temperature < kOff) {
+            _turns = false;
+        }
+        const uint32_t lowest = FanControl::follow(FanControl::kLowest, FanControl::kLowestCount, _step, temperature);
+        if (!_turns) {
+            _still = 0;
+            _fault = FanControl::Fault::none;           // nobody asks a fan that is off how fast it is
+            return 0;
+        }
+        _still = rpm == 0 ? _still + (_still < kPatience) : 0;
+        if (_still == kPatience) {
+            _fault = FanControl::Fault::noRotation;
+        }
+        return _fault != FanControl::Fault::none ? FanControl::kFull : lowest;
+    }
+
+    FanControl::Fault fault() const { return _fault; }
+
+private:
+    unsigned _step = 0, _still = 0;
+    bool _turns = false;
+    FanControl::Fault _fault = FanControl::Fault::none;
 };
 
 #endif /* FanControl_hpp */

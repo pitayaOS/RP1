@@ -1,6 +1,6 @@
 # RP1Fan
 
-The fan of the Raspberry Pi 5 for macOS: an IOKit driver in C++. Every two seconds it sets the speed of the fan connector by the processor's temperature. Version 1.9.0.
+The fan of the Raspberry Pi 5 for macOS: an IOKit driver in C++. Every two seconds it sets the speed of the fan connector by the processor's temperature. Version 1.10.1.
 
 It needs [RP1](RP1.md), which publishes the nub it runs on; the node is `DeviceTree/fan-rp1.dtsi`. **Without both, the fan probably stands still:** the firmware leaves it off, and nothing else cools the board. So after a change of the kernel collection or the device tree, look for this line within the first seconds of a start, and switch off if it is missing:
 
@@ -14,7 +14,9 @@ RP1Fan: started at ... degrees, on RP1's nub
 |---|---|---|---|---|---|
 | Speed, of 255 | 64 | 102 | 153 | 204 | 255 |
 
-A step ends 5 degrees below where it began. The fan never stops, so that a broken one can be told from a resting one. The firmware begins to slow the processor down at 80 degrees.
+A step ends 5 degrees below where it began. While macOS is awake the fan never stops, so that a broken one can be told from a resting one. The firmware begins to slow the processor down at 80 degrees.
+
+**In sleep the fan stands still.** The driver goes on measuring every two seconds. From 65 degrees on the fan turns, by the lowest curve below, until it is colder than 55. Without a valid temperature, or if the fan does not start, it is at full speed. Only the processor is measured, not a drive or a board on top of it. After a wake the fan turns again within some seconds. All this needs a kernel that calls its drivers in sleep (`bcm2712-wake-check`); pitayaOS's has it, and with another one the fan keeps the speed it had. Tried with macOS 27.3.1 and a cool processor; that the fan starts when it gets warm in sleep is tested in a model only.
 
 A Pi 5 with a cooler under this fan stayed at about 44 to 52 degrees under full load for hours. With another cooler or none, in a warm room or in a closed case, it can get much hotter.
 

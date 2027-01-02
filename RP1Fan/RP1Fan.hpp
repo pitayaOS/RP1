@@ -26,6 +26,9 @@
 //  It runs only on a nub of the driver RP1 (the provider has the property `rp1-nub`), which hands it its registers and has set its
 //  clock.
 //
+//  In sleep no timer runs, but this board's kernel asks its drivers every 30 ms whether somebody wants the machine. The answer here is always no; the call is used to look
+//  at the temperature. The fan stands still meanwhile, unless the processor gets warm: see SleepControl.
+//
 //  The firmware leaves the fan standing still. So nothing but the fan's own registers can keep start() from switching it on; without the
 //  sensor the driver runs on, at full speed. The fan is at full speed from start() to the first update, and again from stop(), a halt, a restart or a panic on.
 //  All that only if RP1 answers: if not, the fan stays as it was, and the log says so.
@@ -95,6 +98,8 @@ private:
     bool mapRegisters(IOService *provider);
     bool startTimer();
     void update(IOTimerEventSource *);
+    static UInt32 updateInSleep(void *driver);
+    bool askInSleep(bool on);
     const char *doesNotFollow() const;
 
     OSSharedPtr<IOMemoryMap> _maps[kBlocks];
@@ -108,6 +113,9 @@ private:
     bool _tooFast;
     bool _changed;                      ///< The speed, at the last look
     bool _follows;              ///< As last logged: the fan does what it is told
+
+    bool _asked;                ///< The kernel calls updateInSleep() in sleep
+    SleepWatch _sleep;
 
     IOLock *_lock;
     CurveHolder _curves;        ///< With the lock
